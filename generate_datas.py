@@ -466,7 +466,7 @@ def combine_points(points_list, distance=3):
         combined.append(base)
     return combined
 
-def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap = 30, visual_local=False, visual_all=False):
+def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap=30, visual_local=False, visual_all=False):
     # 加载 JSON 信息
     with open(info, 'r', encoding='utf-8') as f:
         data = json.load(f)
@@ -474,16 +474,26 @@ def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap = 30,
     # 创建输出目录
     os.makedirs(out_dir, exist_ok=True)
     if visual_local:
-        os.makedirs(os.path.join(out_dir, "over_detect"), exist_ok=True)
-        os.makedirs(os.path.join(out_dir, "miss_detect"), exist_ok=True)
-        os.makedirs(os.path.join(out_dir, "correct_detect"), exist_ok=True)
+        for sub_dir in ["over_detect", "miss_detect", "correct_detect"]:
+            os.makedirs(os.path.join(out_dir, sub_dir), exist_ok=True)
     if visual_all:
         os.makedirs(os.path.join(out_dir, "big"), exist_ok=True)
 
-    # 统计结果
+    # 定义统计变量
     over_detect_count = 0
     miss_detect_count = 0
     correct_detect_count = 0
+    sample_num = len(data.items())
+
+    # 通用裁剪函数
+    def crop_and_save(image, bounds, padding, save_path):
+        minx, miny, maxx, maxy = bounds
+        minx = max(int(minx) - padding, 0)
+        miny = max(int(miny) - padding, 0)
+        maxx = min(int(maxx) + padding, image.shape[1])
+        maxy = min(int(maxy) + padding, image.shape[0])
+        cropped_image = image[miny:maxy, minx:maxx]
+        cv2.imwrite(save_path, cropped_image)
 
     with open(log_file, 'a', encoding='utf-8') as log:
         log.write(f"\n备注信息: {log_info}\n")
@@ -492,61 +502,50 @@ def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap = 30,
         log.write(f"可视化结果路径: {out_dir}\n")
 
         for original_image, sub_images in data.items():
-            # 拼接子图恢复原图
+            print(f"Sample num leave: {sample_num}")
+            sample_num -= 1
+            # 拼接原始图像
             sub_images_sorted = sorted(sub_images.items(), key=lambda x: x[1]['start_row'])
-            original_image_restored = None
-            gt_results = []
-            pre_results = []
+            if visual_local or visual_all:
+                sub_image_shape = cv2.imread(sub_images_sorted[0][1]['sub_image']).shape
+                restored_height = (sub_image_shape[0] - overlap) * len(sub_images_sorted) + overlap
+                original_image_restored = np.zeros((restored_height, sub_image_shape[1], 3), dtype=np.uint8)
+
+            gt_results, pre_results = [], []
 
             for sub_image_name, details in sub_images_sorted:
-                sub_image = cv2.imread(details['sub_image'])
-                if original_image_restored is None:
-                    original_image_restored = np.zeros(((sub_image.shape[0] - overlap) * len(sub_images) + overlap, sub_image.shape[1], 3),
-                                                       dtype=np.uint8)
-
                 start_row = details['start_row']
-                original_image_restored[start_row:start_row + sub_image.shape[0], :, :] = sub_image
+                if visual_local or visual_all:
+                    sub_image = cv2.imread(details['sub_image'])
+                    original_image_restored[start_row:start_row + sub_image.shape[0], :, :] = sub_image
 
                 # 读取 GT 和预测文件
-                gt_file = os.path.join(gt_dir, f"{os.path.splitext(sub_image_name)[0]}.aqlabel")
-                pre_file = os.path.join(pre_dir, f"{os.path.splitext(sub_image_name)[0]}.aqlabel")
+                for folder, result_list in [(gt_dir, gt_results), (pre_dir, pre_results)]:
+                    label_file = os.path.join(folder, f"{os.path.splitext(sub_image_name)[0]}.aqlabel")
+                    if os.path.exists(label_file):
+                        points = from_label(label_file)
+                        result_list.extend(
+                            [Polygon([(x, y + start_row) for x, y in pts]) for pts in points]
+                        )
 
-                if os.path.exists(gt_file):
-                    gt_points = from_label(gt_file)
-                    gt_results.extend(
-                        [Polygon([(x, y + start_row) for x, y in points]) for points in gt_points]
-                    )
-                if os.path.exists(pre_file):
-                    pre_points = from_label(pre_file)
-                    pre_results.extend(
-                        [Polygon([(x, y + start_row) for x, y in points]) for points in pre_points]
-                    )
-
-            # 合并相邻的 GT 和预测结果
+            # 合并相邻结果
             gt_results_combined = combine_points([list(poly.exterior.coords) for poly in gt_results])
             pre_results_combined = combine_points([list(poly.exterior.coords) for poly in pre_results])
 
-            for gt_poly in gt_results_combined:
-                if isinstance(gt_poly, MultiPolygon):
-                    for poly in gt_poly.geoms:  # 遍历每个多边形
+            # 绘制多边形
+            def draw_polygons(polygons, color):
+                for poly in polygons:
+                    if isinstance(poly, MultiPolygon):
+                        for geom in poly.geoms:
+                            coords = np.array(list(geom.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
+                            cv2.polylines(original_image_restored, [coords], True, color, 2)
+                    elif isinstance(poly, Polygon):
                         coords = np.array(list(poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
-                        cv2.polylines(original_image_restored, [coords], True, (0, 255, 0), 2)
-                elif isinstance(gt_poly, Polygon):  # 如果是单个 Polygon
-                    coords = np.array(list(gt_poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
-                    cv2.polylines(original_image_restored, [coords], True, (0, 255, 0), 2)
-                else:
-                    raise TypeError(f"Unexpected geometry type: {type(gt_poly)}")
+                        cv2.polylines(original_image_restored, [coords], True, color, 2)
 
-            for pre_poly in pre_results_combined:
-                if isinstance(pre_poly, MultiPolygon):
-                    for poly in pre_poly.geoms:  # 遍历每个多边形
-                        coords = np.array(list(poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
-                        cv2.polylines(original_image_restored, [coords], True, (255, 0, 0), 2)
-                elif isinstance(pre_poly, Polygon):  # 如果是单个 Polygon
-                    coords = np.array(list(pre_poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
-                    cv2.polylines(original_image_restored, [coords], True, (255, 0, 0), 2)
-                else:
-                    raise TypeError(f"Unexpected geometry type: {type(pre_poly)}")
+            if visual_local or visual_all:
+                draw_polygons(gt_results_combined, (0, 255, 0))  # 绿色绘制 GT
+                draw_polygons(pre_results_combined, (255, 0, 0))  # 红色绘制预测
 
             # 比较 GT 和预测结果
             for gt_poly in gt_results_combined:
@@ -601,15 +600,17 @@ def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap = 30,
                                                        f"{os.path.basename(original_image)}_{over_detect_count}.png")
                         cv2.imwrite(over_image_path, cropped_image)
 
-            # 如果需要可视化所有结果
+            # 保存可视化结果
             if visual_all:
                 all_image_path = os.path.join(out_dir, "big", os.path.basename(original_image))
                 cv2.imwrite(all_image_path, original_image_restored)
 
-        # 写入日志
+        # 写入统计结果到日志
         log.write(f"正确检出: {correct_detect_count}\n")
         log.write(f"过检: {over_detect_count}\n")
         log.write(f"漏检: {miss_detect_count}\n")
+        print(f"正确检出: {correct_detect_count}, 过检: {over_detect_count}, 漏检: {miss_detect_count}")
+
 
 def get_all_files(dir_path):
     if not os.path.isdir(dir_path):
@@ -673,11 +674,31 @@ if __name__ == "__main__":
     # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], label_files = label_files, visual_big=False, num_workers=2)
     # generate_project(out_path, epoch = 10, batch_size = 8)
 
-    # # 对结果进行评估，输出可视化结果  gt66
+    # 对结果进行评估，输出可视化结果  gt66
+    # log_info = "测试log"
+    # exp_name = "exp1"
+    # model_version = "v1"
+    # test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66"
+    # gt_dir = test_path + "/label"
+    # pre_dir = test_path + "/" + exp_name + "_" + model_version
+    # check_exist(gt_dir, pre_dir)
+    # evaluation(
+    #     info = test_path + "/info.json",
+    #     gt_dir = gt_dir,
+    #     pre_dir = pre_dir,
+    #     out_dir = test_path + "/visual/" + exp_name + "_" + model_version,
+    #     log_info = log_info,
+    #     log_file = log_file,
+    #     overlap=30,
+    #     visual_local=False,
+    #     visual_all=False
+    # )
+
+    # # 对结果进行评估，输出可视化结果  训练集
     log_info = "测试log"
     exp_name = "exp1"
     model_version = "v1"
-    test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66"
+    test_path = "D:/yang.xie/works/tobacco/exps0123/exp1"
     gt_dir = test_path + "/label"
     pre_dir = test_path + "/" + exp_name + "_" + model_version
     check_exist(gt_dir, pre_dir)
@@ -692,23 +713,3 @@ if __name__ == "__main__":
         visual_local=True,
         visual_all=True
     )
-
-    # # 对结果进行评估，输出可视化结果  训练集
-    # log_info = "测试log"
-    # exp_name = "exp1"
-    # model_version = "v1"
-    # test_path = "D:/yang.xie/works/tobacco/exps0123/exp1"
-    # gt_dir = test_path + "/label"
-    # pre_dir = test_path + "/" + exp_name + "_" + model_version
-    # check_exist(gt_dir, pre_dir)
-    # evaluation(
-    #     info = test_path + "/info.json",
-    #     gt_dir = gt_dir,
-    #     pre_dir = pre_dir,
-    #     out_dir = test_path + "/visual/" + exp_name + "_" + model_version,
-    #     log_info = log_info,
-    #     log_file = log_file,
-    #     overlap=30,
-    #     visual_local=True,
-    #     visual_all=True
-    # )
