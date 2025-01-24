@@ -449,22 +449,65 @@ def generate_project(data_path, epoch, batch_size = 8, gpu_num = 2):
     print(f"Success generate project to path: {data_path}")
 
 
-def combine_points(points_list, distance=3):
+def combine_points(rectangles, distance=3):
     """
-    将相邻的 points 合并成一个多边形，distance 为相邻距离阈值
+    将相邻的矩形（矩形多边形）合并为更大的多边形。
+    :param rectangles: 矩形顶点列表的列表，例如 [[(x1, y1), (x2, y2), ...], ...]
+    :param distance: 合并阈值（两个矩形边界之间的最小距离）。
+    :return: 合并后的多边形列表。
     """
-    polygons = [Polygon(points) for points in points_list]
-    combined = []
-    while polygons:
-        base = polygons.pop(0)
-        to_merge = []
-        for p in polygons:
-            if base.buffer(distance).intersects(p):
-                base = base.union(p)
-                to_merge.append(p)
-        polygons = [p for p in polygons if p not in to_merge]
-        combined.append(base)
-    return combined
+    # 将矩形转换为 (minx, miny, maxx, maxy) 格式的边界框
+    bounding_boxes = [
+        (min([p[0] for p in rect]), min([p[1] for p in rect]),
+         max([p[0] for p in rect]), max([p[1] for p in rect]))
+        for rect in rectangles
+    ]
+
+    # 初始化结果列表和标记矩形是否已处理的布尔数组
+    merged_boxes = []
+    processed = np.zeros(len(bounding_boxes), dtype=bool)
+
+    for i, box1 in enumerate(bounding_boxes):
+        if processed[i]:
+            continue
+
+        # 初始化当前合并的边界框
+        minx1, miny1, maxx1, maxy1 = box1
+        merged = True
+
+        while merged:
+            merged = False
+            for j, box2 in enumerate(bounding_boxes):
+                if processed[j] or i == j:
+                    continue
+
+                minx2, miny2, maxx2, maxy2 = box2
+
+                # 检查是否可以合并（扩展后的边界框是否相交）
+                if (
+                    minx1 - distance <= maxx2 and maxx1 + distance >= minx2 and
+                    miny1 - distance <= maxy2 and maxy1 + distance >= miny2
+                ):
+                    # 合并两个边界框
+                    minx1 = min(minx1, minx2)
+                    miny1 = min(miny1, miny2)
+                    maxx1 = max(maxx1, maxx2)
+                    maxy1 = max(maxy1, maxy2)
+                    processed[j] = True
+                    merged = True
+
+        # 将合并后的边界框添加到结果中
+        processed[i] = True
+        merged_boxes.append((minx1, miny1, maxx1, maxy1))
+
+    # 将合并后的边界框转换为矩形多边形
+    result_polygons = [
+        Polygon([(minx, miny), (minx, maxy), (maxx, maxy), (maxx, miny)])
+        for minx, miny, maxx, maxy in merged_boxes
+    ]
+
+    return result_polygons
+
 
 def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap=30, visual_local=False, visual_all=False):
     # 加载 JSON 信息
@@ -648,7 +691,6 @@ if __name__ == "__main__":
     exp_name = "exp2"
     out_path = "D:/yang.xie/works/tobacco/exps0123/" + exp_name
     real_dir = 'D:/yang.xie/works/tobacco/宝山数据/真实杂质及标注'
-    label_path = r"D:\yang.xie\works\tobacco\diffusion\test8\label"
     log_file = r"D:\yang.xie\works\tobacco\exps0123\log.txt"
     yaml_path = "yaml/data.yaml"
 
@@ -656,14 +698,23 @@ if __name__ == "__main__":
     # 功能1：将粘贴杂质粘贴到无杂质的OK背景，然后裁剪，生成标签
     # 功能2：如果不提供杂质数据，则直接对OK背景进行裁剪，生成标签
     # 功能3：如果提供的背景有标签，则会保留标签中的ng，并将ng纳入裁剪密度的统计，保证杂质粘贴不与原ng重合
-    # label_files = get_all_files(label_path)
+    # label_path = r"D:\yang.xie\works\tobacco\diffusion\test8\label"
+    # yaml_path = "yaml/data.yaml"
+    # label_files = []
     # bg_files, obj_files = load_dataset(yaml_path)
     # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, label_files = label_files, visual_big=False, num_workers=2)
-
-    # 拷贝n份真实数据添加到训练集
-    # copy_images_with_index(real_dir, out_path, n = 2)
+    # # 拷贝n份真实数据添加到训练集
+    # # copy_images_with_index(real_dir, out_path, n = 2)
     # # 生成aidi可训练的工程
     # generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # 生成baseline训练集
+    # label_files = []
+    # yaml_path = "yaml/baseline.yaml"
+    # bg_files, obj_files = load_dataset(yaml_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, label_files = label_files, visual_big=False, num_workers=4)
+    # copy_images_with_index(real_dir, out_path, n = 3)
+    # generate_project(out_path, epoch = 15, batch_size = 8)
 
     # 生成gt66工程
     # yaml_path = "yaml/gt66.yaml"
@@ -675,30 +726,10 @@ if __name__ == "__main__":
     # generate_project(out_path, epoch = 10, batch_size = 8)
 
     # 对结果进行评估，输出可视化结果  gt66
-    # log_info = "测试log"
-    # exp_name = "exp1"
-    # model_version = "v1"
-    # test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66"
-    # gt_dir = test_path + "/label"
-    # pre_dir = test_path + "/" + exp_name + "_" + model_version
-    # check_exist(gt_dir, pre_dir)
-    # evaluation(
-    #     info = test_path + "/info.json",
-    #     gt_dir = gt_dir,
-    #     pre_dir = pre_dir,
-    #     out_dir = test_path + "/visual/" + exp_name + "_" + model_version,
-    #     log_info = log_info,
-    #     log_file = log_file,
-    #     overlap=30,
-    #     visual_local=False,
-    #     visual_all=False
-    # )
-
-    # # 对结果进行评估，输出可视化结果  训练集
     log_info = "测试log"
     exp_name = "exp1"
     model_version = "v1"
-    test_path = "D:/yang.xie/works/tobacco/exps0123/exp1"
+    test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66"
     gt_dir = test_path + "/label"
     pre_dir = test_path + "/" + exp_name + "_" + model_version
     check_exist(gt_dir, pre_dir)
@@ -710,6 +741,26 @@ if __name__ == "__main__":
         log_info = log_info,
         log_file = log_file,
         overlap=30,
-        visual_local=True,
-        visual_all=True
+        visual_local=False,
+        visual_all=False
     )
+
+    # # 对结果进行评估，输出可视化结果  训练集
+    # log_info = "测试log"
+    # exp_name = "exp1"
+    # model_version = "v1"
+    # test_path = "D:/yang.xie/works/tobacco/exps0123/exp1"
+    # gt_dir = test_path + "/label"
+    # pre_dir = test_path + "/" + exp_name + "_" + model_version
+    # check_exist(gt_dir, pre_dir)
+    # evaluation(
+    #     info = test_path + "/info.json",
+    #     gt_dir = gt_dir,
+    #     pre_dir = pre_dir,
+    #     out_dir = test_path + "/visual/" + exp_name + "_" + model_version,
+    #     log_info = log_info,
+    #     log_file = log_file,
+    #     overlap=30,
+    #     visual_local=True,
+    #     visual_all=True
+    # )
