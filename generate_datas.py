@@ -671,6 +671,8 @@ def check_file_same(dir1, dir2):
     """
     检查两个文件夹下的文件名称是否能一一对应（忽略文件后缀）。
     """
+    if not os.path.exists(dir1) or not os.path.exists(dir2):
+        return False
     # 获取两个文件夹下的文件名（去掉后缀）
     files1 = sorted([os.path.splitext(f)[0] for f in os.listdir(dir1)])
     files2 = sorted([os.path.splitext(f)[0] for f in os.listdir(dir2)])
@@ -679,13 +681,17 @@ def check_file_same(dir1, dir2):
     return files1 == files2
 
 def check_exist(dir1, dir2):
+    count = 0  # 初始化轮数计数器
     while True:
+        count += 1  # 每轮循环递增计数
+        sys.stdout.write(f"\rWaiting... Checked {count} times")  # 覆盖同一行输出
+        sys.stdout.flush()
+
         if check_file_same(dir1, dir2):
-            print("Condition met, executing task...")
+            print(f"\nCondition met after {count} rounds, executing task...")  # 换行输出完成信息
             break  # 任务执行完毕后退出循环
         else:
-            print("Condition not met, checking again...")
-            time.sleep(5)  # 每隔1秒检查一次
+            time.sleep(5)  # 每隔5秒检查一次
 
 if __name__ == "__main__":
     exp_name = "exp2"
@@ -727,7 +733,7 @@ if __name__ == "__main__":
 
     # 对结果进行评估，输出可视化结果  gt66
     log_info = "测试log"
-    exp_name = "exp1"
+    exp_name = "exp2"
     model_version = "v1"
     test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66"
     gt_dir = test_path + "/label"
