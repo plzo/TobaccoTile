@@ -1,0 +1,640 @@
+import re
+import os
+import yaml
+import sys
+import cv2
+import json
+import random
+import shutil
+import numpy as np
+from shutil import copyfile
+from shapely.geometry import Polygon
+from multiprocessing import Pool, Manager
+import label_pb2
+from google.protobuf.any_pb2 import Any
+from google.protobuf.wrappers_pb2 import StringValue
+
+
+# 1. 加载数据
+def get_dataset_files(dir, patterns):
+    ans = []
+    match_patterns = []
+    for pattern_str in patterns:
+        p = re.compile(pattern_str)  # r"2\-00.*\.bmp")
+        match_patterns.append(p)
+    for f in os.listdir(dir):
+        for match_pattern in match_patterns:
+            match = match_pattern.match(f)
+            if match is not None:
+                match_file = match.group()
+                ans.append(os.path.join(dir, match_file))
+    return ans
+
+def load_dataset(yaml_path):
+    with open(yaml_path, "r", encoding="utf-8") as f:
+        bg_files = []
+        obj_files = []
+        ok_files = []
+        config = yaml.load(f.read(), Loader=yaml.FullLoader)
+        print("load data from: ", yaml_path)
+        for dataset in config["bg_dataset"]:
+            for dir, file_patterns in dataset.items():
+                bg_files.extend(get_dataset_files(dir, file_patterns))
+        for dataset in config["obj_dataset"]:
+            for dir, file_patterns in dataset.items():
+                obj_files.extend(get_dataset_files(dir, file_patterns))
+        for dataset in config["ok_dataset"]:
+            for dir, file_patterns in dataset.items():
+                ok_files.extend(get_dataset_files(dir, file_patterns))
+        return bg_files, obj_files, ok_files
+
+def load_label(label_file):
+    label = label_pb2.Label()
+    with open(label_file, "rb") as f:
+        label.ParseFromString(f.read())
+    return label
+
+def save_label(dst_file, label):
+    with open(dst_file, "wb") as f:
+        f.write(label.SerializeToString())
+
+def cv_imread(path):
+    return cv2.imdecode(np.fromfile(path, dtype=np.uint8), -1)
+
+def cv_imwrite(path, src):
+    cv2.imencode(".png", src)[1].tofile(path)
+
+def make_dirs(path):
+    if not os.path.exists(path):
+        try:
+            os.makedirs(path)
+        except:
+            print("Error: fail to make dirs.")
+
+# rect: [x, y, w, h]
+def to_detection_label(save_path, rects, width, height, defect_name = "NG"):
+    label = label_pb2.Label()
+    label.dataset_type = label_pb2.Label.DataSetType.Detection
+    label.img_size.width = width
+    label.img_size.height = height
+    for rect in rects:
+        region = label_pb2.Region()
+        region.name = defect_name
+        pt1 = label_pb2.Point2f()
+        pt1.x = rect[0]
+        pt1.y = rect[1]
+        pt2 = label_pb2.Point2f()
+        pt2.x = rect[0] + rect[2]
+        pt2.y = rect[1]
+        pt3 = label_pb2.Point2f()
+        pt3.x = rect[0] + rect[2]
+        pt3.y = rect[1] + rect[3]
+        pt4 = label_pb2.Point2f()
+        pt4.x = rect[0]
+        pt4.y = rect[1] + rect[3]
+        region.polygon.outer.points.append(pt1)
+        region.polygon.outer.points.append(pt2)
+        region.polygon.outer.points.append(pt3)
+        region.polygon.outer.points.append(pt4)
+        name_any = Any()
+        name_any.Pack(StringValue(value = "NG"))
+        region.ext_info["name"].CopyFrom(name_any)
+        label.regions.append(region)
+    save_label(save_path, label)
+
+def from_label(label_file):
+    """
+    从 label 文件读取 points 列表
+    """
+    label = load_label(label_file)
+    points_list = []
+    for region in label.regions:
+        points = np.array([[p.x, p.y] for p in region.polygon.outer.points])
+        points_list.append(points)
+    return points_list
+
+def check_overlap_contours(contours1, contours2):
+    for contour1 in contours1:
+        contour1_points= contour1.reshape(-1, 2)
+        polygon1 = Polygon(contour1_points)
+        for contour2 in contours2:
+            contour2_points= contour2.reshape(-1, 2)
+            polygon2 = Polygon(contour2_points)
+            if polygon1.intersects(polygon2):
+                return True
+    return False
+
+def check_overlap(polygons, targets):
+    for poly_obj in polygons:
+        contours =poly_obj["contours"]
+        if check_overlap_contours(contours, targets):
+            return True
+    return False
+
+def process_background(args):
+    """单个背景图的裁剪和杂质粘贴处理函数"""
+    bg_file, label_file, obj_images, crop_height, overlap, source_dir, label_dir, start_idx, visual_big, big_source_dir, big_label_dir = args
+
+    bg_image = cv_imread(bg_file)
+    if bg_image is None:
+        print(f"Failed to read background image: {bg_file}")
+        return []
+
+    bg_h, bg_w = bg_image.shape[:2]
+    polygons = []  # 存储杂质粘贴后的 polygons 和对应的 mask
+    used_obj_files_global = []  # 用于记录整张背景图上的杂质路径
+    info = {}
+    sub_image_idx = start_idx
+
+    paste_num = bg_h // 100
+
+    if label_file:
+        points_list = from_label(label_file)
+        for points in points_list:
+            # 初始化全黑的 mask
+            mask = np.zeros((bg_h, bg_w), dtype=np.uint8)
+            # 确保 points 是 int 类型
+            points = points.astype(np.int32)
+            # 转换 points 为 contours 格式 (list of arrays)
+            contours = [points]
+            # 绘制多边形到 mask 上，将范围内填充为白色 (255)
+            cv2.fillPoly(mask, contours, color=255)
+            polygons.append({"mask": mask, "obj_file": "label", "contours": contours})
+
+    # 如果本来背景上就有杂质，则粘贴的杂质减少，保证杂质密度均匀
+    paste_num = max(0, paste_num - len(polygons))
+
+    # 如果有杂质，随机粘贴杂质
+    if obj_images:
+        for _ in range(paste_num):
+            obj, obj_path = random.choice(obj_images)
+            obj_h, obj_w = obj.shape[:2]
+            # 生成随机位置
+            max_x = bg_w - obj_w
+            max_y = bg_h - obj_h
+            if max_x <= 0 or max_y <= 0:
+                continue
+
+            # 计算透明区域的掩码
+            alpha = obj[:, :, 3] / 255.0
+            alpha_inv = 1.0 - alpha
+
+            # 记录杂质的 polygon 和 mask
+            x = random.randint(0, max_x)
+            y = random.randint(0, max_y)
+
+            mask = np.zeros((bg_h, bg_w), dtype=np.uint8)
+            mask[y:y + obj_h, x:x + obj_w] = (alpha > 0).astype(np.uint8) * 255
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+            # 确保粘贴杂质不重叠
+            for _ in range(10):  # 尝试10次
+                x = random.randint(0, max_x)
+                y = random.randint(0, max_y)
+
+                mask = np.zeros((bg_h, bg_w), dtype=np.uint8)
+                mask[y:y + obj_h, x:x + obj_w] = (alpha > 0).astype(np.uint8) * 255
+                contours, _x = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if not check_overlap(polygons, contours):
+                    break  # 不相交，跳出循环
+            else:
+                continue  # 放弃当前杂质
+
+            # 粘贴杂质到背景图片
+            for c in range(3):
+                bg_image[y:y + obj_h, x:x + obj_w, c] = (
+                    alpha * obj[:, :, c] + alpha_inv * bg_image[y:y + obj_h, x:x + obj_w, c]
+                )
+
+            polygons.append({"mask": mask, "obj_file": obj_path, "contours": contours})
+            used_obj_files_global.append(obj_path)
+
+    # 如果 visual_big=True，保存当前粘贴了杂质的整张背景图及标签
+    if visual_big:
+        big_image_name = os.path.basename(bg_file)
+        big_image_path = os.path.join(big_source_dir, big_image_name)
+        cv_imwrite(big_image_path, bg_image)
+
+        # 根据所有杂质的 mask 生成 rect 标签
+        big_rects = []
+        for poly_obj in polygons:
+            # mask = poly_obj["mask"]
+            # contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            contours = poly_obj["contours"]
+            for contour in contours:
+                x, y, w, h = cv2.boundingRect(contour)
+                big_rects.append([x, y, w, h])
+
+        big_label_path = os.path.join(big_label_dir, f"{os.path.splitext(big_image_name)[0]}.aqlabel")
+        to_detection_label(big_label_path, big_rects, bg_w, bg_h)
+
+    # 从背景图片裁剪子图
+    start_row = 0
+    while start_row + crop_height <= bg_h:
+        sub_image = bg_image[start_row:start_row + crop_height, :, :]
+        sub_polygons = []
+        sub_used_obj_files = []  # 当前子图上的杂质路径
+
+        for poly_obj in polygons:
+            mask = poly_obj["mask"]
+            obj_file = poly_obj["obj_file"]
+
+            # 裁剪 mask 对应的区域
+            sub_mask = mask[start_row:start_row + crop_height, :]
+            # 如果裁剪区域中存在非零值，计算 bounding rect
+            if np.any(sub_mask > 0):
+                contours, _ = cv2.findContours(sub_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                for contour in contours:
+                    x, y, w, h = cv2.boundingRect(contour)
+                    if (y + h == crop_height or y == 0) and h < 10:  # 去除边界上小于10的杂质标注
+                        continue
+                    sub_polygons.append([x, y, w, h])
+                    sub_used_obj_files.append(obj_file)
+
+        # 保存子图和 label
+        sub_image_name = f"{sub_image_idx}.png"
+        sub_image_path = os.path.join(source_dir, sub_image_name)
+        cv_imwrite(sub_image_path, sub_image)
+
+        label_path = os.path.join(label_dir, f"{sub_image_idx}.aqlabel")
+        to_detection_label(label_path, sub_polygons, bg_w, crop_height)
+
+        # 记录信息
+        if bg_file not in info:
+            info[bg_file] = {}
+        info[bg_file][sub_image_name] = {
+            "start_row": start_row,
+            "obj_files": sub_used_obj_files,  # 当前子图实际使用的杂质路径
+            "sub_image": sub_image_path
+        }
+
+        sub_image_idx += 1
+        start_row += crop_height - overlap
+    print(f"success to process background image: {bg_file}")
+    return info
+
+# 获取当前文件夹下的最大索引
+def get_max_index(directory):
+    existing_files = os.listdir(directory)
+    indices = [int(os.path.splitext(f)[0]) for f in existing_files if f.split(".")[0].isdigit()]
+    return max(indices, default=0)
+
+def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], label_files = [], visual_big=False, num_workers=2):
+    print(f"Start crop data...")
+    """
+    背景裁剪和杂质粘贴函数，支持多进程加速。
+    """
+    if not os.path.exists(out_path):
+        os.makedirs(out_path)
+
+    source_dir = os.path.join(out_path, "source")
+    label_dir = os.path.join(out_path, "label")
+    if not os.path.exists(source_dir):
+        os.makedirs(source_dir)
+    if not os.path.exists(label_dir):
+        os.makedirs(label_dir)
+
+    # 如果需要保存粘贴了杂质的整图及标签
+    if visual_big:
+        big_source_dir = os.path.join(out_path, "big/source")
+        big_label_dir = os.path.join(out_path, "big/label")
+        os.makedirs(big_source_dir, exist_ok=True)
+        os.makedirs(big_label_dir, exist_ok=True)
+    else:
+        big_source_dir = big_label_dir = None
+
+    # 加载杂质图片
+    obj_images = []
+    if obj_files:
+        for obj_file in obj_files:
+            obj = cv_imread(obj_file)  # 带透明通道
+            if obj is not None:
+                obj_images.append((obj, obj_file))  # 存储图片及其路径
+
+    base_idx = get_max_index(source_dir) + 1
+    num_files = len(bg_files)
+    indices_per_process = 399  # 为每个进程分配的索引范围步长
+
+    if bg_files:
+        bg_image = cv_imread(bg_files[0])
+        bg_h, bg_w = bg_image.shape[:2]
+        indices_per_process = int(bg_h / (crop_height - overlap) - 1)
+
+
+    # 获取label_files
+    label_map = {os.path.splitext(os.path.basename(f))[0]: f for f in label_files}
+    label_files = []
+    for i, bg_file in enumerate(bg_files):
+        label_file = label_map.get(os.path.splitext(os.path.basename(bg_file))[0], None)
+        label_files.append(label_file)
+
+    # 准备多进程参数
+    args_list = [
+        (
+            bg_files[i], label_files[i], obj_images, crop_height, overlap, source_dir, label_dir,
+            base_idx + i * indices_per_process, visual_big, big_source_dir, big_label_dir
+        )
+        for i in range(num_files)
+    ]
+
+    # 使用多进程处理
+    with Pool(num_workers) as pool:
+        all_info = pool.map(process_background, args_list)
+
+    # 合并所有进程的结果
+    info = [item for sublist in all_info for item in sublist]
+
+    # 保存 info.json
+    info_path = os.path.join(out_path, "info.json")
+    existing_info = {}
+    if os.path.exists(info_path):
+        with open(info_path, 'r') as f:
+            existing_info = json.load(f)
+    for info in all_info:
+        existing_info.update(info)
+
+    with open(info_path, 'w', encoding='UTF-8') as f:
+        json.dump(existing_info, f, indent=4, ensure_ascii=False)
+
+def read_json(path):
+	json_data = open(path, 'r', encoding='UTF-8')
+	dict_data = json.load(json_data)
+	return dict_data
+
+def write_json(path, dict_data):
+	json.dump(dict_data, open(path, 'w',encoding='UTF-8'),ensure_ascii=False)
+
+def copy_images_with_index(src_dir, dst_dir, n):
+    print(f"Start copy data from path: {src_dir}")
+    """
+    将 `src_dir/source` 下的图片和 `src_dir/label` 下的标签复制 n 份到 `dst_dir/source` 和 `dst_dir/label`。
+    新文件名称从 `dst_dir/source` 目录下文件名的最大 index + 1 开始，依次递增。
+
+    Args:
+        src_dir (str): 源目录路径，包含 `source` 和 `label` 子目录。
+        dst_dir (str): 目标目录路径，包含 `source` 和 `label` 子目录。
+        n (int): 每个文件需要复制的次数。
+    """
+    # 创建目标目录
+    dst_source_dir = os.path.join(dst_dir, "source")
+    dst_label_dir = os.path.join(dst_dir, "label")
+    os.makedirs(dst_source_dir, exist_ok=True)
+    os.makedirs(dst_label_dir, exist_ok=True)
+
+    # 获取目标目录下现有文件名的最大 index
+    max_index = get_max_index(dst_source_dir)
+
+    # 遍历源目录下的文件
+    src_source_dir = os.path.join(src_dir, "source")
+    src_label_dir = os.path.join(src_dir, "label")
+
+    source_files = sorted(os.listdir(src_source_dir))
+    label_files = sorted(os.listdir(src_label_dir))
+
+    # 检查源文件是否匹配
+    if len(source_files) != len(label_files):
+        raise ValueError("The number of source images and labels in the source directory do not match.")
+
+    for src_idx, (source_file, label_file) in enumerate(zip(source_files, label_files)):
+        source_file_path = os.path.join(src_source_dir, source_file)
+        label_file_path = os.path.join(src_label_dir, label_file)
+
+        # 确保源文件存在
+        if not os.path.isfile(source_file_path) or not os.path.isfile(label_file_path):
+            print(f"Skipping unmatched files: {source_file} or {label_file} not found.")
+            continue
+
+        # 将文件复制 n 份
+        for i in range(n):
+            new_index = max_index + 1 + src_idx * n + i
+            new_source_name = f"{new_index}{os.path.splitext(source_file)[1]}"
+            new_label_name = f"{new_index}{os.path.splitext(label_file)[1]}"
+
+            dst_source_path = os.path.join(dst_source_dir, new_source_name)
+            dst_label_path = os.path.join(dst_label_dir, new_label_name)
+
+            shutil.copy(source_file_path, dst_source_path)
+            shutil.copy(label_file_path, dst_label_path)
+
+            # print(f"Copied {source_file} to {new_source_name}, and {label_file} to {new_label_name}")
+    print(f"Success copy data from path: {src_dir}")
+
+
+def generate_project(data_path, epoch, batch_size = 8, gpu_num = 2):
+    make_dirs(data_path + '/label')
+    make_dirs(data_path + '/source')
+    make_dirs(data_path + '/model/V1')
+    make_dirs(data_path + '/test_result')
+
+    info_path = data_path + '/dataset_info.json'
+    task_path = data_path + '/task.json'
+    train_path = data_path + '/model/train.json'
+    test_path = data_path + '/model/test.json'
+    copyfile('json/dataset_info.json', info_path)
+    copyfile('json/task.json', task_path)
+    copyfile('json/train.json', train_path)
+    copyfile('json/test.json', test_path)
+
+    base_idx = get_max_index(data_path + '/source')
+
+    task_data = read_json(task_path)
+    task_data['blur_idxs']['value'] = '1~' + str(max(base_idx, 1))
+    task_data['model_version']['value'] = 'V1'
+    task_data['root_path']['value'] = data_path
+    write_json(task_path, task_data)
+
+    train_data = read_json(train_path)
+    train_data['g_common']['value']['epoch']['value'] = epoch
+    train_data['g_common']['value']['batch_size']['value'] = batch_size
+    train_data['g_common']['value']['gpu_num']['value'] = gpu_num
+    write_json(train_path, train_data)
+
+    print(f"Success generate project to path: {data_path}")
+
+
+def combine_points(points_list, distance=3):
+    """
+    将相邻的 points 合并成一个多边形，distance 为相邻距离阈值
+    """
+    polygons = [Polygon(points) for points in points_list]
+    combined = []
+    while polygons:
+        base = polygons.pop(0)
+        to_merge = []
+        for p in polygons:
+            if base.buffer(distance).intersects(p):
+                base = base.union(p)
+                to_merge.append(p)
+        polygons = [p for p in polygons if p not in to_merge]
+        combined.append(base)
+    return combined
+
+def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap = 30, visual_local=False, visual_all=False):
+    # 加载 JSON 信息
+    with open(info, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+
+    # 创建输出目录
+    os.makedirs(out_dir, exist_ok=True)
+    if visual_local:
+        os.makedirs(os.path.join(out_dir, "over_detect"), exist_ok=True)
+        os.makedirs(os.path.join(out_dir, "miss_detect"), exist_ok=True)
+        os.makedirs(os.path.join(out_dir, "correct_detect"), exist_ok=True)
+    if visual_all:
+        os.makedirs(os.path.join(out_dir, "big"), exist_ok=True)
+
+    # 统计结果
+    over_detect_count = 0
+    miss_detect_count = 0
+    correct_detect_count = 0
+
+    with open(log_file, 'a', encoding='utf-8') as log:
+        log.write(f"\n备注信息: {log_info}\n")
+        log.write(f"label路径: {gt_dir}\n")
+        log.write(f"predict路径: {pre_dir}\n")
+        log.write(f"可视化结果路径: {out_dir}\n")
+
+        for original_image, sub_images in data.items():
+            # 拼接子图恢复原图
+            sub_images_sorted = sorted(sub_images.items(), key=lambda x: x[1]['start_row'])
+            original_image_restored = None
+            gt_results = []
+            pre_results = []
+
+            for sub_image_name, details in sub_images_sorted:
+                sub_image = cv2.imread(details['sub_image'])
+                if original_image_restored is None:
+                    original_image_restored = np.zeros(((sub_image.shape[0] - overlap) * len(sub_images) + overlap, sub_image.shape[1], 3),
+                                                       dtype=np.uint8)
+
+                start_row = details['start_row']
+                original_image_restored[start_row:start_row + sub_image.shape[0], :, :] = sub_image
+
+                # 读取 GT 和预测文件
+                gt_file = os.path.join(gt_dir, f"{os.path.splitext(sub_image_name)[0]}.aqlabel")
+                pre_file = os.path.join(pre_dir, f"{os.path.splitext(sub_image_name)[0]}.aqlabel")
+
+                if os.path.exists(gt_file):
+                    gt_points = from_label(gt_file)
+                    gt_results.extend(
+                        [Polygon([(x, y + start_row) for x, y in points]) for points in gt_points]
+                    )
+                if os.path.exists(pre_file):
+                    pre_points = from_label(pre_file)
+                    pre_results.extend(
+                        [Polygon([(x, y + start_row) for x, y in points]) for points in pre_points]
+                    )
+
+            # 合并相邻的 GT 和预测结果
+            gt_results_combined = combine_points([list(poly.exterior.coords) for poly in gt_results])
+            pre_results_combined = combine_points([list(poly.exterior.coords) for poly in pre_results])
+
+            for gt_poly in gt_results_combined:
+                coords = np.array(list(gt_poly.exterior.coords), dtype=np.int32)
+                cv2.polylines(original_image_restored, [coords], True, (0, 255, 0), 2)
+            for pre_poly in pre_results_combined:
+                coords = np.array(list(pre_poly.exterior.coords), dtype=np.int32)
+                cv2.polylines(original_image_restored, [coords], True, (255, 0, 0), 2)
+
+            # 比较 GT 和预测结果
+            for gt_poly in gt_results_combined:
+                found = False
+                for pre_poly in pre_results_combined:
+                    if gt_poly.intersects(pre_poly):
+                        found = True
+                        correct_detect_count += 1
+                        if visual_local:
+                            # 裁剪局部图像
+                            minx, miny, maxx, maxy = gt_poly.union(pre_poly).bounds
+                            minx = max(int(minx) - 20, 0)
+                            miny = max(int(miny) - 20, 0)
+                            maxx = min(int(maxx) + 20, original_image_restored.shape[1])
+                            maxy = min(int(maxy) + 20, original_image_restored.shape[0])
+                            cropped_image = original_image_restored[miny:maxy, minx:maxx]
+                            correct_image_path = os.path.join(out_dir, "correct_detect",
+                                                              f"{os.path.basename(original_image)}_{correct_detect_count}.png")
+                            cv2.imwrite(correct_image_path, cropped_image)
+                        break
+                if not found:
+                    miss_detect_count += 1
+                    if visual_local:
+                        # 裁剪局部图像
+                        minx, miny, maxx, maxy = gt_poly.bounds
+                        minx = max(int(minx) - 20, 0)
+                        miny = max(int(miny) - 20, 0)
+                        maxx = min(int(maxx) + 20, original_image_restored.shape[1])
+                        maxy = min(int(maxy) + 20, original_image_restored.shape[0])
+                        cropped_image = original_image_restored[miny:maxy, minx:maxx]
+                        miss_image_path = os.path.join(out_dir, "miss_detect",
+                                                       f"{os.path.basename(original_image)}_{miss_detect_count}.png")
+                        cv2.imwrite(miss_image_path, cropped_image)
+
+            for pre_poly in pre_results_combined:
+                found = False
+                for gt_poly in gt_results_combined:
+                    if pre_poly.intersects(gt_poly):
+                        found = True
+                        break
+                if not found:
+                    over_detect_count += 1
+                    if visual_local:
+                        # 裁剪局部图像
+                        minx, miny, maxx, maxy = pre_poly.bounds
+                        minx = max(int(minx) - 20, 0)
+                        miny = max(int(miny) - 20, 0)
+                        maxx = min(int(maxx) + 20, original_image_restored.shape[1])
+                        maxy = min(int(maxy) + 20, original_image_restored.shape[0])
+                        cropped_image = original_image_restored[miny:maxy, minx:maxx]
+                        over_image_path = os.path.join(out_dir, "over_detect",
+                                                       f"{os.path.basename(original_image)}_{over_detect_count}.png")
+                        cv2.imwrite(over_image_path, cropped_image)
+
+            # 如果需要可视化所有结果
+            if visual_all:
+                all_image_path = os.path.join(out_dir, "big", os.path.basename(original_image))
+                cv2.imwrite(all_image_path, original_image_restored)
+
+        # 写入日志
+        log.write(f"正确检出: {correct_detect_count}\n")
+        log.write(f"过检: {over_detect_count}\n")
+        log.write(f"漏检: {miss_detect_count}\n")
+
+def evaluation2(root_path, exp_name, log_info, log_file, overlap = 30, visual_local=False, visual_all=False):
+    evaluation(root_path + "/info.json", root_path + "/label", root_path + "/" + exp_name, root_path + "/visual/" + exp_name, log_info, log_file, overlap, visual_local, visual_all)
+
+def get_all_files(dir_path):
+    if not os.path.isdir(dir_path):
+        raise ValueError(f"{dir_path} 不是一个有效的目录")
+    # 获取目录下的所有文件路径
+    file_paths = [
+        os.path.join(root, file)
+        for root, _, files in os.walk(dir_path)
+        for file in files
+    ]
+
+    return file_paths
+
+
+if __name__ == "__main__":
+    exp_name = "exp2"
+    out_path = "D:/yang.xie/works/tobacco/exps0123/" + exp_name
+    real_dir = 'D:/yang.xie/works/tobacco/宝山数据/真实杂质及标注'
+    label_path = r"D:\yang.xie\works\tobacco\diffusion\test8\label"
+    log_path = r"D:\yang.xie\works\tobacco\exps0123\log.txt"
+
+    # 裁剪图像
+    # 功能1：将粘贴杂质粘贴到无杂质的OK背景，然后裁剪，生成标签
+    # 功能2：如果不提供杂质数据，则直接对OK背景进行裁剪，生成标签
+    # 功能3：如果提供的背景有标签，则会保留标签中的ng，并将ng纳入裁剪密度的统计，保证杂质粘贴不与原ng重合
+    label_files = get_all_files(label_path)
+    bg_files, obj_files, ok_files = load_dataset("data.yaml")
+    crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, label_files = label_files, visual_big=False, num_workers=2)
+
+    # 拷贝n份真实数据添加到训练集
+    copy_images_with_index(real_dir, out_path, n = 2)
+
+    # 生成aidi可训练的工程
+    generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # 对结果进行平均，输出可视化结果
+    evaluation2(out_path, exp_name, "测试log", log_path, overlap = 30, visual_local=True, visual_all=True)

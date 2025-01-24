@@ -1,0 +1,76 @@
+{
+    "blur_idxs": {
+        "annotate": "E.g.\"1,2,3~12,14,16~19\"",
+        "cn_name": "Fuzzy Number",
+        "data_type": "ph_Str",
+        "id": 5,
+        "meta_type": 13,
+        "permission": 0,
+        "value": "1~1000"
+    },
+    "img_format": {
+        "annotate": "Support bmp, png, aqimg, tif",
+        "cn_name": "Original Format",
+        "ctrl_info": {
+            "selects": [
+                {
+                    "name": "bmp",
+                    "value": "bmp"
+                },
+                {
+                    "name": "png",
+                    "value": "png"
+                },
+                {
+                    "name": "aqimg",
+                    "value": "aqimg"
+                },
+                {
+                    "name": "tif",
+                    "value": "tif"
+                }
+            ]
+        },
+        "data_type": "ph_Str",
+        "id": 3,
+        "meta_type": 14,
+        "permission": 0,
+        "value": "png"
+    },
+    "indexes": {
+        "annotate": "Include Image Number",
+        "cn_name": "Data Number",
+        "data_type": "ph_VecInt",
+        "id": 4,
+        "meta_type": 19,
+        "permission": 0,
+        "value": null
+    },
+    "model_version": {
+        "annotate": "Generated  Model During Training",
+        "cn_name": "Generative Model",
+        "data_type": "ph_Str",
+        "id": 2,
+        "meta_type": 13,
+        "permission": 0,
+        "value": "V1"
+    },
+    "module_type": {
+        "annotate": "",
+        "cn_name": "Module Type",
+        "data_type": "ph_Str",
+        "id": 0,
+        "meta_type": 13,
+        "permission": 0,
+        "value": "FastDetection"
+    },
+    "root_path": {
+        "annotate": "",
+        "cn_name": "Task Root Directory",
+        "data_type": "ph_Str",
+        "id": 1,
+        "meta_type": 13,
+        "permission": 0,
+        "value": "D:/yang.xie/works/tobacco/aidi_projects/proj_test/FastDetection_0"
+    }
+}

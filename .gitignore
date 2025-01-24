@@ -1,0 +1,4 @@
+# Python cache directory and files.
+__pycache__
+*.pyc
+*.png
