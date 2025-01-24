@@ -4,11 +4,12 @@ import yaml
 import sys
 import cv2
 import json
+import time
 import random
 import shutil
 import numpy as np
 from shutil import copyfile
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, MultiPolygon
 from multiprocessing import Pool, Manager
 import label_pb2
 from google.protobuf.any_pb2 import Any
@@ -34,7 +35,6 @@ def load_dataset(yaml_path):
     with open(yaml_path, "r", encoding="utf-8") as f:
         bg_files = []
         obj_files = []
-        ok_files = []
         config = yaml.load(f.read(), Loader=yaml.FullLoader)
         print("load data from: ", yaml_path)
         for dataset in config["bg_dataset"]:
@@ -43,10 +43,7 @@ def load_dataset(yaml_path):
         for dataset in config["obj_dataset"]:
             for dir, file_patterns in dataset.items():
                 obj_files.extend(get_dataset_files(dir, file_patterns))
-        for dataset in config["ok_dataset"]:
-            for dir, file_patterns in dataset.items():
-                ok_files.extend(get_dataset_files(dir, file_patterns))
-        return bg_files, obj_files, ok_files
+        return bg_files, obj_files
 
 def load_label(label_file):
     label = label_pb2.Label()
@@ -530,11 +527,26 @@ def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap = 30,
             pre_results_combined = combine_points([list(poly.exterior.coords) for poly in pre_results])
 
             for gt_poly in gt_results_combined:
-                coords = np.array(list(gt_poly.exterior.coords), dtype=np.int32)
-                cv2.polylines(original_image_restored, [coords], True, (0, 255, 0), 2)
+                if isinstance(gt_poly, MultiPolygon):
+                    for poly in gt_poly.geoms:  # 遍历每个多边形
+                        coords = np.array(list(poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
+                        cv2.polylines(original_image_restored, [coords], True, (0, 255, 0), 2)
+                elif isinstance(gt_poly, Polygon):  # 如果是单个 Polygon
+                    coords = np.array(list(gt_poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
+                    cv2.polylines(original_image_restored, [coords], True, (0, 255, 0), 2)
+                else:
+                    raise TypeError(f"Unexpected geometry type: {type(gt_poly)}")
+
             for pre_poly in pre_results_combined:
-                coords = np.array(list(pre_poly.exterior.coords), dtype=np.int32)
-                cv2.polylines(original_image_restored, [coords], True, (255, 0, 0), 2)
+                if isinstance(pre_poly, MultiPolygon):
+                    for poly in pre_poly.geoms:  # 遍历每个多边形
+                        coords = np.array(list(poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
+                        cv2.polylines(original_image_restored, [coords], True, (255, 0, 0), 2)
+                elif isinstance(pre_poly, Polygon):  # 如果是单个 Polygon
+                    coords = np.array(list(pre_poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
+                    cv2.polylines(original_image_restored, [coords], True, (255, 0, 0), 2)
+                else:
+                    raise TypeError(f"Unexpected geometry type: {type(pre_poly)}")
 
             # 比较 GT 和预测结果
             for gt_poly in gt_results_combined:
@@ -599,9 +611,6 @@ def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap = 30,
         log.write(f"过检: {over_detect_count}\n")
         log.write(f"漏检: {miss_detect_count}\n")
 
-def evaluation2(root_path, exp_name, log_info, log_file, overlap = 30, visual_local=False, visual_all=False):
-    evaluation(root_path + "/info.json", root_path + "/label", root_path + "/" + exp_name, root_path + "/visual/" + exp_name, log_info, log_file, overlap, visual_local, visual_all)
-
 def get_all_files(dir_path):
     if not os.path.isdir(dir_path):
         raise ValueError(f"{dir_path} 不是一个有效的目录")
@@ -614,27 +623,92 @@ def get_all_files(dir_path):
 
     return file_paths
 
+def check_file_same(dir1, dir2):
+    """
+    检查两个文件夹下的文件名称是否能一一对应（忽略文件后缀）。
+    """
+    # 获取两个文件夹下的文件名（去掉后缀）
+    files1 = sorted([os.path.splitext(f)[0] for f in os.listdir(dir1)])
+    files2 = sorted([os.path.splitext(f)[0] for f in os.listdir(dir2)])
+
+    # 检查文件名是否一致
+    return files1 == files2
+
+def check_exist(dir1, dir2):
+    while True:
+        if check_file_same(dir1, dir2):
+            print("Condition met, executing task...")
+            break  # 任务执行完毕后退出循环
+        else:
+            print("Condition not met, checking again...")
+            time.sleep(5)  # 每隔1秒检查一次
 
 if __name__ == "__main__":
     exp_name = "exp2"
     out_path = "D:/yang.xie/works/tobacco/exps0123/" + exp_name
     real_dir = 'D:/yang.xie/works/tobacco/宝山数据/真实杂质及标注'
     label_path = r"D:\yang.xie\works\tobacco\diffusion\test8\label"
-    log_path = r"D:\yang.xie\works\tobacco\exps0123\log.txt"
+    log_file = r"D:\yang.xie\works\tobacco\exps0123\log.txt"
+    yaml_path = "yaml/data.yaml"
 
     # 裁剪图像
     # 功能1：将粘贴杂质粘贴到无杂质的OK背景，然后裁剪，生成标签
     # 功能2：如果不提供杂质数据，则直接对OK背景进行裁剪，生成标签
     # 功能3：如果提供的背景有标签，则会保留标签中的ng，并将ng纳入裁剪密度的统计，保证杂质粘贴不与原ng重合
-    label_files = get_all_files(label_path)
-    bg_files, obj_files, ok_files = load_dataset("data.yaml")
-    crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, label_files = label_files, visual_big=False, num_workers=2)
+    # label_files = get_all_files(label_path)
+    # bg_files, obj_files = load_dataset(yaml_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, label_files = label_files, visual_big=False, num_workers=2)
 
     # 拷贝n份真实数据添加到训练集
-    copy_images_with_index(real_dir, out_path, n = 2)
+    # copy_images_with_index(real_dir, out_path, n = 2)
+    # # 生成aidi可训练的工程
+    # generate_project(out_path, epoch = 10, batch_size = 8)
 
-    # 生成aidi可训练的工程
-    generate_project(out_path, epoch = 10, batch_size = 8)
+    # 生成gt66工程
+    # yaml_path = "yaml/gt66.yaml"
+    # out_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66"
+    # label_path = "D:/yang.xie/works/tobacco/exps1213/gt66-seg/Segment_0/label"
+    # label_files = get_all_files(label_path)
+    # bg_files, obj_files = load_dataset(yaml_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], label_files = label_files, visual_big=False, num_workers=2)
+    # generate_project(out_path, epoch = 10, batch_size = 8)
 
-    # 对结果进行平均，输出可视化结果
-    evaluation2(out_path, exp_name, "测试log", log_path, overlap = 30, visual_local=True, visual_all=True)
+    # # 对结果进行评估，输出可视化结果  gt66
+    log_info = "测试log"
+    exp_name = "exp1"
+    model_version = "v1"
+    test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66"
+    gt_dir = test_path + "/label"
+    pre_dir = test_path + "/" + exp_name + "_" + model_version
+    check_exist(gt_dir, pre_dir)
+    evaluation(
+        info = test_path + "/info.json",
+        gt_dir = gt_dir,
+        pre_dir = pre_dir,
+        out_dir = test_path + "/visual/" + exp_name + "_" + model_version,
+        log_info = log_info,
+        log_file = log_file,
+        overlap=30,
+        visual_local=True,
+        visual_all=True
+    )
+
+    # # 对结果进行评估，输出可视化结果  训练集
+    # log_info = "测试log"
+    # exp_name = "exp1"
+    # model_version = "v1"
+    # test_path = "D:/yang.xie/works/tobacco/exps0123/exp1"
+    # gt_dir = test_path + "/label"
+    # pre_dir = test_path + "/" + exp_name + "_" + model_version
+    # check_exist(gt_dir, pre_dir)
+    # evaluation(
+    #     info = test_path + "/info.json",
+    #     gt_dir = gt_dir,
+    #     pre_dir = pre_dir,
+    #     out_dir = test_path + "/visual/" + exp_name + "_" + model_version,
+    #     log_info = log_info,
+    #     log_file = log_file,
+    #     overlap=30,
+    #     visual_local=True,
+    #     visual_all=True
+    # )

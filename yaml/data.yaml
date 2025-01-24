@@ -12,10 +12,6 @@ bg_dataset:
 # - "D:/yang.xie/works/tobacco/宝山数据/背景-训练集-合并": [".*"]
 # - "D:/yang.xie/works/tobacco/宝山数据/背景-gt74/background": [".*"]
 
-
-ok_dataset:
-- "D:/yang.xie/works/tobacco/宝山数据/背景-gt74/background": [".*"]
-
 obj_dataset:
 - "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v2/image": [".*"]
 # - "D:/yang.xie/works/tobacco/exps1213/gt66_crop/image": [".*"]

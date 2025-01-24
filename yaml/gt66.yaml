@@ -1,0 +1,7 @@
+bg_dataset:
+- "D:/yang.xie/works/tobacco/exps1213/gt66-seg/Segment_0/source": [".*"]
+
+obj_dataset:
+- "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v2/image": [".*"]
+# - "D:/yang.xie/works/tobacco/exps1213/gt66_crop/image": [".*"]
+# - "D:/yang.xie/works/tobacco/exps1213/gt74_crop/image": [".*"]
