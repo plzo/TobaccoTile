@@ -1,0 +1,5 @@
+bg_dataset:
+- "D:/yang.xie/works/tobacco/宝山数据/背景-训练集": [".*"]
+
+obj_dataset:
+- "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v2/image": [".*"]

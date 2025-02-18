@@ -1,16 +1,22 @@
 bg_dataset:
-# - "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v2/background": [".*"]
 - "D:/yang.xie/works/tobacco/宝山数据/背景-训练集": [".*"]
 
+# ok_dataset:
+# - "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v5/image": [".*"]
+
 obj_dataset:
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/白线": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/标签纸": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/草": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/虫卷": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/地膜": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/鸡毛": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/麻绳": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/木头": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/泡沫": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/塑料绳": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/纸板": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-无木头/source": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-木头/source": [".*"]
+
+# obj_dataset:
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/白线": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/标签纸": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/草": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/虫卷": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/地膜": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/鸡毛": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/麻绳": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/木头": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/泡沫": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/塑料绳": [".*"]
+# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集-选/纸板": [".*"]

@@ -8,6 +8,7 @@ import time
 import random
 import shutil
 import numpy as np
+import copy
 from shutil import copyfile
 from shapely.geometry import Polygon, MultiPolygon
 from multiprocessing import Pool, Manager
@@ -35,6 +36,7 @@ def load_dataset(yaml_path):
     with open(yaml_path, "r", encoding="utf-8") as f:
         bg_files = []
         obj_files = []
+        ok_files = []
         config = yaml.load(f.read(), Loader=yaml.FullLoader)
         print("load data from: ", yaml_path)
         for dataset in config["bg_dataset"]:
@@ -43,7 +45,11 @@ def load_dataset(yaml_path):
         for dataset in config["obj_dataset"]:
             for dir, file_patterns in dataset.items():
                 obj_files.extend(get_dataset_files(dir, file_patterns))
-        return bg_files, obj_files
+        if "ok_dataset" in config:
+            for dataset in config["ok_dataset"]:
+                for dir, file_patterns in dataset.items():
+                    ok_files.extend(get_dataset_files(dir, file_patterns))
+        return bg_files, obj_files, ok_files
 
 def load_label(label_file):
     label = label_pb2.Label()
@@ -69,9 +75,12 @@ def make_dirs(path):
             print("Error: fail to make dirs.")
 
 # rect: [x, y, w, h]
-def to_detection_label(save_path, rects, width, height, defect_name = "NG"):
+def to_detection_label(save_path, rects, width, height, defect_name = "NG", type = "det"):
     label = label_pb2.Label()
-    label.dataset_type = label_pb2.Label.DataSetType.Detection
+    if type == "det":
+        label.dataset_type = label_pb2.Label.DataSetType.Detection
+    else:
+        label.dataset_type = label_pb2.Label.DataSetType.Segment
     label.img_size.width = width
     label.img_size.height = height
     for rect in rects:
@@ -110,13 +119,30 @@ def from_label(label_file):
         points_list.append(points)
     return points_list
 
+# def check_overlap_contours(contours1, contours2):
+#     for contour1 in contours1:
+#         contour1_points= contour1.reshape(-1, 2)
+#         polygon1 = Polygon(contour1_points)
+#         for contour2 in contours2:
+#             contour2_points= contour2.reshape(-1, 2)
+#             polygon2 = Polygon(contour2_points)
+#             if polygon1.intersects(polygon2):
+#                 return True
+#     return False
+
 def check_overlap_contours(contours1, contours2):
     for contour1 in contours1:
-        contour1_points= contour1.reshape(-1, 2)
-        polygon1 = Polygon(contour1_points)
+        contour1_points = contour1.reshape(-1, 2)
+        if len(contour1_points) < 3:
+            continue
+        polygon1 = Polygon(contour1_points).buffer(0)  # 修复几何
+
         for contour2 in contours2:
-            contour2_points= contour2.reshape(-1, 2)
-            polygon2 = Polygon(contour2_points)
+            contour2_points = contour2.reshape(-1, 2)
+            if len(contour2_points) < 3:
+                continue
+            polygon2 = Polygon(contour2_points).buffer(0)  # 修复几何
+
             if polygon1.intersects(polygon2):
                 return True
     return False
@@ -130,7 +156,7 @@ def check_overlap(polygons, targets):
 
 def process_background(args):
     """单个背景图的裁剪和杂质粘贴处理函数"""
-    bg_file, label_file, obj_images, crop_height, overlap, source_dir, label_dir, start_idx, visual_big, big_source_dir, big_label_dir = args
+    bg_file, label_file, obj_images, ok_images, crop_height, overlap, source_dir, label_dir, start_idx, visual_big, big_source_dir, big_label_dir = args
 
     bg_image = cv_imread(bg_file)
     if bg_image is None:
@@ -157,6 +183,52 @@ def process_background(args):
             # 绘制多边形到 mask 上，将范围内填充为白色 (255)
             cv2.fillPoly(mask, contours, color=255)
             polygons.append({"mask": mask, "obj_file": "label", "contours": contours})
+
+    ok_paste_num = paste_num
+    ok_polygons = copy.deepcopy(polygons)
+    # 如果有过检烟草，随机粘贴烟草
+    if ok_images:
+        for _ in range(ok_paste_num):
+            obj, obj_path = random.choice(ok_images)
+            obj_h, obj_w = obj.shape[:2]
+            # 生成随机位置
+            max_x = bg_w - obj_w
+            max_y = bg_h - obj_h
+            if max_x <= 0 or max_y <= 0:
+                continue
+
+            # 计算透明区域的掩码
+            alpha = obj[:, :, 3] / 255.0
+            alpha_inv = 1.0 - alpha
+
+            # 记录烟草的 polygon 和 mask
+            x = random.randint(0, max_x)
+            y = random.randint(0, max_y)
+
+            mask = np.zeros((bg_h, bg_w), dtype=np.uint8)
+            mask[y:y + obj_h, x:x + obj_w] = (alpha > 0).astype(np.uint8) * 255
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+            # 确保粘贴烟草不重叠
+            for _ in range(10):  # 尝试10次
+                x = random.randint(0, max_x)
+                y = random.randint(0, max_y)
+
+                mask = np.zeros((bg_h, bg_w), dtype=np.uint8)
+                mask[y:y + obj_h, x:x + obj_w] = (alpha > 0).astype(np.uint8) * 255
+                contours, _x = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if not check_overlap(ok_polygons, contours):
+                    break  # 不相交，跳出循环
+            else:
+                continue  # 放弃当前烟草
+
+            # 粘贴烟草到背景图片
+            for c in range(3):
+                bg_image[y:y + obj_h, x:x + obj_w, c] = (
+                    alpha * obj[:, :, c] + alpha_inv * bg_image[y:y + obj_h, x:x + obj_w, c]
+                )
+
+            ok_polygons.append({"mask": mask, "obj_file": obj_path, "contours": contours})
 
     # 如果本来背景上就有杂质，则粘贴的杂质减少，保证杂质密度均匀
     paste_num = max(0, paste_num - len(polygons))
@@ -276,7 +348,7 @@ def get_max_index(directory):
     indices = [int(os.path.splitext(f)[0]) for f in existing_files if f.split(".")[0].isdigit()]
     return max(indices, default=0)
 
-def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], label_files = [], visual_big=False, num_workers=2):
+def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], ok_files=[], label_files = [], visual_big=False, num_workers=2):
     print(f"Start crop data...")
     """
     背景裁剪和杂质粘贴函数，支持多进程加速。
@@ -302,11 +374,18 @@ def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], label_file
 
     # 加载杂质图片
     obj_images = []
+    ok_images = []
     if obj_files:
         for obj_file in obj_files:
             obj = cv_imread(obj_file)  # 带透明通道
             if obj is not None:
                 obj_images.append((obj, obj_file))  # 存储图片及其路径
+
+    if ok_files:
+        for ok_file in ok_files:
+            ok_image = cv_imread(ok_file)  # 带透明通道
+            if ok_image is not None:
+                ok_images.append((ok_image, ok_file))  # 存储图片及其路径
 
     base_idx = get_max_index(source_dir) + 1
     num_files = len(bg_files)
@@ -328,7 +407,7 @@ def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], label_file
     # 准备多进程参数
     args_list = [
         (
-            bg_files[i], label_files[i], obj_images, crop_height, overlap, source_dir, label_dir,
+            bg_files[i], label_files[i], obj_images, ok_images, crop_height, overlap, source_dir, label_dir,
             base_idx + i * indices_per_process, visual_big, big_source_dir, big_label_dir
         )
         for i in range(num_files)
@@ -345,7 +424,7 @@ def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], label_file
     info_path = os.path.join(out_path, "info.json")
     existing_info = {}
     if os.path.exists(info_path):
-        with open(info_path, 'r') as f:
+        with open(info_path, 'r', encoding='utf-8') as f:
             existing_info = json.load(f)
     for info in all_info:
         existing_info.update(info)
@@ -520,7 +599,9 @@ def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap=30, v
         for sub_dir in ["over_detect", "miss_detect", "correct_detect"]:
             os.makedirs(os.path.join(out_dir, sub_dir), exist_ok=True)
     if visual_all:
-        os.makedirs(os.path.join(out_dir, "big"), exist_ok=True)
+        os.makedirs(os.path.join(out_dir, "big/source"), exist_ok=True)
+        os.makedirs(os.path.join(out_dir, "big/test_result1"), exist_ok=True)
+        os.makedirs(os.path.join(out_dir, "big/test_result2"), exist_ok=True)
 
     # 定义统计变量
     over_detect_count = 0
@@ -645,8 +726,19 @@ def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap=30, v
 
             # 保存可视化结果
             if visual_all:
-                all_image_path = os.path.join(out_dir, "big", os.path.basename(original_image))
+                # 保存image
+                all_image_path = os.path.join(out_dir, "big/source", os.path.basename(original_image))
                 cv2.imwrite(all_image_path, original_image_restored)
+                # 保存结果label
+                all_label_path1 = os.path.join(out_dir, "big/test_result1", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel")
+                all_label_path2 = os.path.join(out_dir, "big/test_result2", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel")
+                rects = [
+                    [int(poly.bounds[0]), int(poly.bounds[1]), int(poly.bounds[2] - poly.bounds[0]), int(poly.bounds[3] - poly.bounds[1])]
+                    for poly in pre_results_combined
+                ]
+                big_h, big_w = original_image_restored.shape[:2]
+                to_detection_label(all_label_path1, rects, big_w, big_h)
+                to_detection_label(all_label_path2, rects, big_w, big_h, type = "seg")
 
         # 写入统计结果到日志
         log.write(f"正确检出: {correct_detect_count}\n")
@@ -684,7 +776,7 @@ def check_exist(dir1, dir2):
     count = 0  # 初始化轮数计数器
     while True:
         count += 1  # 每轮循环递增计数
-        sys.stdout.write(f"\rWaiting... Checked {count} times")  # 覆盖同一行输出
+        sys.stdout.write(f"\rCondition not met, checking again.. {count} times")  # 覆盖同一行输出
         sys.stdout.flush()
 
         if check_file_same(dir1, dir2):
@@ -693,51 +785,122 @@ def check_exist(dir1, dir2):
         else:
             time.sleep(5)  # 每隔5秒检查一次
 
+def append_to_file(file_path, text_to_append):
+    try:
+        # 打开文件，如果文件存在则以追加模式打开，否则会创建新文件
+        with open(file_path, 'a', encoding='utf-8') as file:
+            file.write(text_to_append + '\n')  # 在字符串后添加换行符
+        print(f"Text has been successfully appended to {file_path}")
+        return True
+    except Exception as e:
+        print(f"An error occurred: {e}")
+        return False
+
 if __name__ == "__main__":
-    exp_name = "exp2"
-    out_path = "D:/yang.xie/works/tobacco/exps0123/" + exp_name
     real_dir = 'D:/yang.xie/works/tobacco/宝山数据/真实杂质及标注'
     log_file = r"D:\yang.xie\works\tobacco\exps0123\log.txt"
-    yaml_path = "yaml/data.yaml"
 
     # 裁剪图像
     # 功能1：将粘贴杂质粘贴到无杂质的OK背景，然后裁剪，生成标签
     # 功能2：如果不提供杂质数据，则直接对OK背景进行裁剪，生成标签
     # 功能3：如果提供的背景有标签，则会保留标签中的ng，并将ng纳入裁剪密度的统计，保证杂质粘贴不与原ng重合
-    # label_path = r"D:\yang.xie\works\tobacco\diffusion\test8\label"
-    # yaml_path = "yaml/data.yaml"
-    # label_files = []
-    # bg_files, obj_files = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, label_files = label_files, visual_big=False, num_workers=2)
-    # # 拷贝n份真实数据添加到训练集
-    # # copy_images_with_index(real_dir, out_path, n = 2)
-    # # 生成aidi可训练的工程
+    # 功能4：如果提供ok_files，即提供过检烟草数据集，则会在粘贴杂质前，将烟草先粘贴到背景
+    # 拷贝n份真实数据添加到训练集
+    # 生成aidi可训练的工程
+    # yaml_path = "yaml/test.yaml"
+    # out_path = "D:/yang.xie/works/tobacco/exps0123/example"
+    # append_to_file(log_file, 'example： \n' + out_path)
+    # bg_files, obj_files, ok_files = load_dataset(yaml_path)
+    # label_path = "D:/yang.xie/works/tobacco/宝山数据/背景-生成测试/label"
+    # label_files = get_all_files(label_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, ok_files = ok_files, label_files = label_files, visual_big=True, num_workers=2)
+    # copy_images_with_index(real_dir, out_path, n = 2)
     # generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # 生成gt66测试工程
+    # yaml_path = "yaml/gt66.yaml"
+    # out_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66_v5"
+    # label_files = get_all_files("D:/yang.xie/works/tobacco/exps1213/gt66/Detection_0/label")
+    # bg_files, _a, _b = load_dataset(yaml_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = label_files, visual_big=False, num_workers=2)
+    # generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # 生成train_ok_bg测试工程
+    # yaml_path = "yaml/train_ok_bg.yaml"
+    # out_path = "D:/yang.xie/works/tobacco/exps0123/exp0_train_v0"
+    # bg_files, _a, _b = load_dataset(yaml_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = [], visual_big=False, num_workers=2)
+    # generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # 生成训练工程1：基线，修改了杂质库后，测试基线，不添加易过检烟草，包含木头
+    # yaml_path = "yaml/baseline.yaml"
+    # out_path = "D:/yang.xie/works/tobacco/exps0123/exp11"
+    # bg_files, obj_files, ok_files = load_dataset(yaml_path)
+    # for i in range(5):
+    #     crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, ok_files = ok_files, label_files = [], visual_big=False, num_workers=2)
+    #     print("copy times: ", i)
+    # generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # 生成训练工程2：修改了杂质库后，添加易过检烟草，包含木头
+    # yaml_path = "yaml/test1.yaml"
+    # out_path = "D:/yang.xie/works/tobacco/exps0123/exp15"
+    # bg_files, obj_files, ok_files = load_dataset(yaml_path)
+    # for i in range(5):
+    #     crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, ok_files = ok_files, label_files = [], visual_big=False, num_workers=16)
+    #     print("copy times: ", i)
+    # generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # 生成训练工程3：修改了杂质库后，添加易过检烟草，不包含木头
+    # yaml_path = "yaml/test2.yaml"
+    # out_path = "D:/yang.xie/works/tobacco/exps0123/exp13"
+    # bg_files, obj_files, ok_files = load_dataset(yaml_path)
+    # for i in range(5):
+    #     crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, ok_files = ok_files, label_files = [], visual_big=False, num_workers=2)
+    #     print("copy times: ", i)
+    # generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # 生成背景+OK杂质的新背景
+    # yaml_path = "yaml/bg_ok.yaml"
+    # out_path = r"D:\yang.xie\works\tobacco\exps1213\gt66_crop_v3"
+    # bg_files, obj_files, ok_files = load_dataset(yaml_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, ok_files = [], label_files = [], visual_big=True, num_workers=2)
 
     # 生成baseline训练集
     # label_files = []
     # yaml_path = "yaml/baseline.yaml"
-    # bg_files, obj_files = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, label_files = label_files, visual_big=False, num_workers=4)
+    # bg_files, obj_files, ok_files = load_dataset(yaml_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, ok_files = [], label_files = label_files, visual_big=False, num_workers=4)
     # copy_images_with_index(real_dir, out_path, n = 3)
     # generate_project(out_path, epoch = 15, batch_size = 8)
-
-    # 生成gt66工程
-    # yaml_path = "yaml/gt66.yaml"
-    # out_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66"
-    # label_path = "D:/yang.xie/works/tobacco/exps1213/gt66-seg/Segment_0/label"
-    # label_files = get_all_files(label_path)
-    # bg_files, obj_files = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], label_files = label_files, visual_big=False, num_workers=2)
-    # generate_project(out_path, epoch = 10, batch_size = 8)
+    # append_to_file(log_file, '生成基线数据集： \n' + out_path)
 
     # 对结果进行评估，输出可视化结果  gt66
-    log_info = "测试log"
-    exp_name = "exp2"
+    # log_info = "测试训练1：基线，修改了杂质库后，测试基线，不添加易过检烟草，包含木头"
+    # exp_name = "exp15"
+    # model_version = "v1"
+    # test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66_v5"
+    # gt_dir = test_path + "/label"
+    # pre_dir = test_path + "/" + exp_name + "_" + model_version
+    # check_exist(gt_dir, pre_dir)
+    # evaluation(
+    #     info = test_path + "/info.json",
+    #     gt_dir = gt_dir,
+    #     pre_dir = pre_dir,
+    #     out_dir = test_path + "/visual/" + exp_name + "_" + model_version,
+    #     log_info = log_info,
+    #     log_file = log_file,
+    #     overlap=30,
+    #     visual_local=True,
+    #     visual_all=True
+    # )
+
+    log_info = "测试训练2：修改了杂质库后，添加易过检烟草，包含木头"
+    exp_name = "20241128_exp11"
     model_version = "v1"
-    test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66"
+    test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66_v5"
     gt_dir = test_path + "/label"
-    pre_dir = test_path + "/" + exp_name + "_" + model_version
+    # pre_dir = test_path + "/" + exp_name + "_" + model_version
+    pre_dir = r"D:\yang.xie\works\tobacco\generate_data\20241107_gt66\aidi_test\test\20241128_exp11"
     check_exist(gt_dir, pre_dir)
     evaluation(
         info = test_path + "/info.json",
@@ -747,9 +910,28 @@ if __name__ == "__main__":
         log_info = log_info,
         log_file = log_file,
         overlap=30,
-        visual_local=False,
-        visual_all=False
+        visual_local=True,
+        visual_all=True
     )
+
+    # log_info = "测试训练3：修改了杂质库后，添加易过检烟草，不包含木头"
+    # exp_name = "exp13"
+    # model_version = "v1"
+    # test_path = "D:/yang.xie/works/tobacco/exps0123/exp0_gt66_v5"
+    # gt_dir = test_path + "/label"
+    # pre_dir = test_path + "/" + exp_name + "_" + model_version
+    # check_exist(gt_dir, pre_dir)
+    # evaluation(
+    #     info = test_path + "/info.json",
+    #     gt_dir = gt_dir,
+    #     pre_dir = pre_dir,
+    #     out_dir = test_path + "/visual/" + exp_name + "_" + model_version,
+    #     log_info = log_info,
+    #     log_file = log_file,
+    #     overlap=30,
+    #     visual_local=True,
+    #     visual_all=True
+    # )
 
     # # 对结果进行评估，输出可视化结果  训练集
     # log_info = "测试log"

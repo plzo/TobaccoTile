@@ -1,0 +1,11 @@
+bg_dataset:
+- "D:/yang.xie/works/tobacco/diffusion/20250208-475": [".*"]
+- "D:/yang.xie/works/tobacco/diffusion/20250210-2000-1": [".*"]
+- "D:/yang.xie/works/tobacco/diffusion/20250210-2000-2": [".*"]
+
+ok_dataset:
+- "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v5/image": [".*"]
+
+obj_dataset:
+- "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v2/image": [".*"]
+
