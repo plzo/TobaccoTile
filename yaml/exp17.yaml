@@ -1,0 +1,15 @@
+bg_dataset:
+- "D:/yang.xie/works/tobacco/宝山数据/背景-训练集": [".*"]
+
+obj_dataset:
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/白线": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/标签纸": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/草": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/虫卷": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/地膜": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/鸡毛": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/麻绳": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/木头": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/泡沫": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/塑料绳": [".*"]
+- "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/纸板": [".*"]

@@ -1,0 +1,6 @@
+bg_dataset:
+- "F:/yang.xie/works/tobacco/data/SD/20250311/20/source": [".*"]
+
+obj_dataset:
+- "F:/yang.xie/works/tobacco/data/杂质库-木头/source": [".*"]
+- "F:/yang.xie/works/tobacco/data/杂质库-无木头/source": [".*"]

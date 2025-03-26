@@ -1,0 +1,9 @@
+bg_dataset:
+- "D:/yang.xie/works/tobacco/宝山数据/背景-训练集": [".*"]
+
+ok_dataset:
+- "F:/yang.xie/works/tobacco/data/gt66_crop/OK": [".*"]
+
+obj_dataset:
+- "F:/yang.xie/works/tobacco/data/杂质库-木头/source": [".*"]
+- "F:/yang.xie/works/tobacco/data/杂质库-无木头/source": [".*"]
