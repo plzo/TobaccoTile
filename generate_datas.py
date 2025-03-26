@@ -1056,7 +1056,6 @@ def gen_simple(yaml_path, exp_name, log_info = "", copy_time = 5, epoch = 10, la
     generate_project(out_path, epoch = 10, batch_size = 8)
 
 if __name__ == "__main__":
-
     # 示例调用
     # input_dir = r"F:\yang.xie\works\tobacco\data\zazhiku-mutou2\source"
     # output_dir = r"F:\yang.xie\works\tobacco\data\zazhiku-mutou2_crop"
@@ -1110,72 +1109,6 @@ if __name__ == "__main__":
     # copy_images_with_index(real_dir, out_path, n = 3)
     # generate_project(out_path, epoch = 15, batch_size = 8)
     # append_to_file(log_file, '生成基线数据集： \n' + out_path)
-
-    # eval_simple("20241128_exp11", pre_dir = r"D:\yang.xie\works\tobacco\generate_data\20241107_gt66\aidi_test\test\20241128_exp11")
-    # eval_simple("exp15", "v2")
-    # eval_simple("exp15", "v3")
-
-    # gen_simple("yaml/exps0221-exp6.yaml", "exp6", "中慧生成的OK背景0227")
-    # gen_simple("yaml/exps0221-exp7.yaml", "exp7", "重新筛选了gt66的杂质，添加NG_v2")
-    # eval_simple("exp6")
-    # eval_simple("exp7")
-    # gen_simple("yaml/exps0221-exp7.yaml", "exp8", "exp7重复实验")
-    # gen_simple("yaml/exps0221-exp10.yaml", "exp10", "中慧仿真0304")
-    # gen_simple("yaml/exps0221-exp12.yaml", "exp12", "中慧仿真0304-seg，易过检烟草")
-    # gen_simple("yaml/exps0221-exp13.yaml", "exp13", "中慧仿真0304-seg，不粘贴额外杂质，对照exp10", 1, 50)
-    # gen_simple("yaml/exps0221-exp14.yaml", "exp14", "中慧仿真0304-seg，不粘贴额外杂质，对照exp10", 5, 10)
-    # gen_simple("yaml/exps0221-exp15.yaml", "exp15", "中慧仿真0304-seg，不粘贴额外杂质，对照exp10", 1, 50)
-
-    # gen_simple("yaml/exps0221-exp10.yaml", "exp18", "中慧仿真0304-det, 模拟exp10错误标签")
-    # gen_simple("yaml/exps0221-exp10.yaml", "exp20", "分割标签重复2遍，标签 * 2，加较多新杂质")
-    # gen_simple("yaml/exps0221-exp12.yaml", "exp21", "分割标签重复2遍，标签 * 2，加较多新杂质，加易过检")
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250311\20\label_x2"
-    # gen_simple("yaml/exps0221-exp24.yaml", "exp24", "密度20，重复2，杂质多", 5, 10, label_path)
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250311\40\label_x2"
-    # gen_simple("yaml/exps0221-exp25.yaml", "exp25", "密度40，重复2，杂质多", 5, 10, label_path)
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250311\20\label_x2"
-    # gen_simple("yaml/exps0221-exp26.yaml", "exp26", "密度20，重复2，杂质多，易过检", 5, 10, label_path)
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250311\40\label_x2"
-    # gen_simple("yaml/exps0221-exp27.yaml", "exp27", "密度40，重复2，杂质多，易过检", 5, 10, label_path)
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250311\60\label"
-    # gen_simple("yaml/exps0221-exp28.yaml", "exp28", "密度60", 5, 10, label_path)
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250311\80\label"
-    # gen_simple("yaml/exps0221-exp29.yaml", "exp29", "密度80", 5, 10, label_path)
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250311\40\label"
-    # gen_simple("yaml/exps0221-exp30.yaml", "exp30", "密度40", 5, 10, label_path)
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250311\40\label_x2"
-    # gen_simple("yaml/exps0221-exp31.yaml", "exp31", "密度40", 5, 10, label_path)
-
-    # gen_simple("yaml/exps0221-exp1.yaml", "exp32", "基线过滤20缺陷，填充背景", 5, 10)
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
-    # gen_simple("yaml/exps0221-exp33.yaml", "exp33", "仿真20，无ok", 5, 10, label_path)
-    # gen_simple("yaml/exps0221-exp34.yaml", "exp34", "仿真20，有ok", 5, 10, label_path)
-
-
-    # eval_simple("exp0", "v1")
-
-    # gen_simple("yaml/exps0221-exp35.yaml", "exp35", "基线，不添加易过检", 5, 10)
-    # gen_simple("yaml/exps0221-exp36.yaml", "exp36", "仿真20，过滤短边5，不添加易过检", 5, 10, label_path)
-    # gen_simple("yaml/exps0221-exp37.yaml", "exp37", "仿真20，过滤短边5，添加易过检", 5, 10, label_path)
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
-    # gen_simple("yaml/exps0221-exp38.yaml", "exp41", "仿真20，过滤短边5，挑选添加易过检，ok密度10", 5, 10, label_path, 12)
-
-    # eval_simple("exp39", "v1")
-
-    # gen_simple("yaml/exps0221-exp42.yaml", "exp42", "仿真20，无易过检", 5, 10, label_path)
-    # gen_simple("yaml/exps0221-exp43.yaml", "exp43", "仿真20，有易过检", 5, 10, label_path)
-    # gen_simple("yaml/exps0221-exp44.yaml", "exp44", "仿真20，挑选易过检", 5, 10, label_path)
-
-    # eval_simple("exp40", "v1")
-    # eval_simple("exp41", "v1")
-    # eval_simple("exp42", "v1")
-    # eval_simple("exp43", "v1")
-    # eval_simple("exp44", "v1")
 
     label_path = r"F:\yang.xie\works\tobacco\data\SD\20250325\20\label"
     gen_simple("yaml/exps0221-exp47.yaml", "exp47", "对照exp40，生成密度20", 5, 10, label_path, 4)
