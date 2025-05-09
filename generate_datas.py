@@ -198,6 +198,81 @@ def fill_contours(image, contours):
 
     return fill_image
 
+def merge_polygons(polygons, distance=3):
+    """
+    合并相交或距离小于distance的矩形框。
+    
+    参数:
+        polygons: 列表，每个元素是一个矩形框，格式为[x, y, w, h]，x,y是左上点坐标，w是宽度，h是高度。
+        distance: 两个矩形框的最小合并距离，默认值为3。
+    
+    返回:
+        合并后的矩形框列表。
+    """
+    if not polygons:
+        return []
+    
+    # 将输入转换为更易处理的格式：每个矩形表示为 (x1, y1, x2, y2)
+    rects = []
+    for poly in polygons:
+        x, y, w, h = poly
+        x1 = x
+        y1 = y
+        x2 = x + w
+        y2 = y + h
+        rects.append((x1, y1, x2, y2))
+    
+    changed = True
+    while changed:
+        changed = False
+        new_rects = []
+        merged = [False] * len(rects)
+        
+        for i in range(len(rects)):
+            if merged[i]:
+                continue
+            rect1 = rects[i]
+            merged_rect = list(rect1)
+            
+            for j in range(i + 1, len(rects)):
+                if merged[j]:
+                    continue
+                rect2 = rects[j]
+                
+                # 计算两个矩形的最小距离
+                # 水平方向的距离
+                dx = max(rect1[0] - rect2[2], rect2[0] - rect1[2], 0)
+                # 垂直方向的距离
+                dy = max(rect1[1] - rect2[3], rect2[1] - rect1[3], 0)
+                # 实际距离
+                dist = max(dx, dy)
+                
+                # 检查两个矩形是否相交或距离小于distance
+                if dist < distance:
+                    # 合并两个矩形，取最小x1,y1和最大x2,y2
+                    merged_rect[0] = min(merged_rect[0], rect2[0])
+                    merged_rect[1] = min(merged_rect[1], rect2[1])
+                    merged_rect[2] = max(merged_rect[2], rect2[2])
+                    merged_rect[3] = max(merged_rect[3], rect2[3])
+                    merged[j] = True
+                    changed = True
+            
+            new_rects.append(tuple(merged_rect))
+        
+        rects = new_rects
+    
+    # 转换回原始格式 [x, y, w, h]
+    merged_polygons = []
+    for rect in rects:
+        x1, y1, x2, y2 = rect
+        x = x1
+        y = y1
+        w = x2 - x1
+        h = y2 - y1
+        merged_polygons.append([x, y, w, h])
+    
+    return merged_polygons
+
 def process_background(args):
     """单个背景图的裁剪和杂质粘贴处理函数"""
     bg_file, label_file, obj_images, ok_images, crop_height, overlap, source_dir, label_dir, start_idx, visual_big, big_source_dir, big_label_dir, ok_rate = args
@@ -395,7 +470,7 @@ def process_background(args):
                 contours, _ = cv2.findContours(sub_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 for contour in contours:
                     x, y, w, h = cv2.boundingRect(contour)
-                    if (y + h == crop_height or y == 0) and h < 10:  # 去除边界上小于10的杂质标注
+                    if ((y + h == crop_height or y == 0) and h < 10) or (w < 4 and h < 4):  # 去除边界上小于10的杂质标注
                         sub_image = fill_contours(sub_image,[contour])
                         continue
                     sub_polygons.append([x, y, w, h])
@@ -406,6 +481,7 @@ def process_background(args):
         sub_image_path = os.path.join(source_dir, sub_image_name)
         cv_imwrite(sub_image_path, sub_image)
 
+        sub_polygons = merge_polygons(sub_polygons)
         label_path = os.path.join(label_dir, f"{sub_image_idx}.aqlabel")
         to_detection_label(label_path, sub_polygons, bg_w, crop_height)
 
@@ -470,13 +546,16 @@ def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], ok_files=[
 
     base_idx = get_max_index(source_dir) + 1
     num_files = len(bg_files)
-    indices_per_process = 399  # 为每个进程分配的索引范围步长
+    list_indices_per_process = []  # 为每个进程分配的索引范围步长
+    list_indices_per_process.append(0)
 
-    if bg_files:
-        bg_image = cv_imread(bg_files[0])
+    for bg_file in bg_files:
+        bg_image = cv_imread(bg_file)
         bg_h, bg_w = bg_image.shape[:2]
         indices_per_process = int(bg_h / (crop_height - overlap) - 1)
-
+        list_indices_per_process.append(list_indices_per_process[-1] + indices_per_process)
+    list_indices_per_process.pop()
+    print(list_indices_per_process)
 
     # 获取label_files
     label_map = {os.path.splitext(os.path.basename(f))[0]: f for f in label_files}
@@ -489,7 +568,7 @@ def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], ok_files=[
     args_list = [
         (
             bg_files[i], label_files[i], obj_images, ok_images, crop_height, overlap, source_dir, label_dir,
-            base_idx + i * indices_per_process, visual_big, big_source_dir, big_label_dir, ok_rate
+            base_idx + list_indices_per_process[i], visual_big, big_source_dir, big_label_dir, ok_rate
         )
         for i in range(num_files)
     ]
@@ -665,6 +744,30 @@ def combine_points(rectangles, distance=3):
 
     return result_polygons
 
+def get_unique_filename(path):
+    """
+    返回一个唯一的文件名。如果文件不存在，返回原路径；
+    如果存在，则在文件名后添加递增的数字（如 (1), (2) 等）。
+    
+    参数:
+        path (str): 文件路径
+        
+    返回:
+        str: 唯一的文件路径
+    """
+    if not os.path.exists(path):
+        return path
+    
+    # 分离文件名和扩展名
+    base, ext = os.path.splitext(path)
+    counter = 1
+    
+    # 循环直到找到一个不存在的文件名
+    while True:
+        new_path = f"{base} ({counter}){ext}"
+        if not os.path.exists(new_path):
+            return new_path
+        counter += 1
 
 def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap=30, visual_local=False, visual_all=False):
     # 加载 JSON 信息
@@ -805,11 +908,11 @@ def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap=30, v
             # 保存可视化结果
             if visual_all:
                 # 保存image
-                all_image_path = os.path.join(out_dir, "big/source", os.path.basename(original_image))
+                all_image_path = get_unique_filename(os.path.join(out_dir, "big/source", os.path.basename(original_image)))
                 cv2.imwrite(all_image_path, original_image_restored)
                 # 保存结果label
-                all_label_path1 = os.path.join(out_dir, "big/test_result1", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel")
-                all_label_path2 = os.path.join(out_dir, "big/test_result2", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel")
+                all_label_path1 = get_unique_filename(os.path.join(out_dir, "big/test_result1", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel"))
+                all_label_path2 = get_unique_filename(os.path.join(out_dir, "big/test_result2", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel"))
                 rects = [
                     [int(poly.bounds[0]), int(poly.bounds[1]), int(poly.bounds[2] - poly.bounds[0]), int(poly.bounds[3] - poly.bounds[1])]
                     for poly in pre_results_combined
@@ -1020,9 +1123,8 @@ def split_and_save_images(dir, limit_w, limit_h, out_dir):
             out_path = os.path.join(out_dir, out_filename)
             cv2.imwrite(out_path, previous_segment)
 
-def eval_simple(exp_name, model_version = "v1", pre_dir = ""):
+def eval_simple(exp_name, model_version = "v1", pre_dir = "", test_path = "F:/yang.xie/works/tobacco/exps0221/exp0_gt66"):
     log_info = "测试：" + exp_name
-    test_path = "F:/yang.xie/works/tobacco/exps0221/exp0_gt66"
     gt_dir = test_path + "/label"
     if pre_dir == "":
         pre_dir = test_path + "/" + exp_name + "_" + model_version
@@ -1040,8 +1142,8 @@ def eval_simple(exp_name, model_version = "v1", pre_dir = ""):
     )
 
 def gen_simple(yaml_path, exp_name, log_info = "", copy_time = 5, epoch = 10, label_path = "", ok_rate = 1.0):
-    out_path = "F:/yang.xie/works/tobacco/exps0221/" + exp_name
-    log_file = "F:/yang.xie/works/tobacco/exps0221/log.txt"
+    out_path = "F:/yang.xie/works/tobacco/exps0411/" + exp_name
+    log_file = "F:/yang.xie/works/tobacco/exps0411/log.txt"
     if log_info == "":
         log_info = yaml_path
     append_to_file(log_file, log_info)
@@ -1061,7 +1163,7 @@ if __name__ == "__main__":
     # output_dir = r"F:\yang.xie\works\tobacco\data\zazhiku-mutou2_crop"
     # split_and_save_images(input_dir, 40, 40, output_dir)
     # real_dir = 'D:/yang.xie/works/tobacco/宝山数据/真实杂质及标注'
-    # log_file = "F:/yang.xie/works/tobacco/exps0221/log.txt"
+    log_file = "F:/yang.xie/works/tobacco/exps0221/log.txt"
 
     # 裁剪图像
     # 功能1：将粘贴杂质粘贴到无杂质的OK背景，然后裁剪，生成标签
@@ -1081,11 +1183,26 @@ if __name__ == "__main__":
     # generate_project(out_path, epoch = 10, batch_size = 8)
 
     # 生成gt66测试工程
-    # yaml_path = "yaml/gt66.yaml"
-    # out_path = "F:/yang.xie/works/tobacco/exps0221/exp0_gt66"
-    # label_files = get_all_files("D:/yang.xie/works/tobacco/exps1213/gt66/Detection_0/label")
+    # yaml_path = "yaml/test.yaml"
+    # out_path = "G:/yang.xie/works/tobacco/exps0507/bg480-gen"
+    # # label_files = get_all_files("D:/yang.xie/works/tobacco/exps1213/gt74/Detection_0/label")
+    # label_files = []
     # bg_files, _a, _b = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = label_files, visual_big=False, num_workers=2)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = label_files, visual_big=False, num_workers=8)
+    # generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # yaml_path = "yaml/test1.yaml"
+    # out_path = "F:/yang.xie/works/tobacco/exps0411/bg140"
+    # label_files = []
+    # bg_files, _a, _b = load_dataset(yaml_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = label_files, visual_big=False, num_workers=8)
+    # generate_project(out_path, epoch = 10, batch_size = 8)
+
+    # yaml_path = "yaml/test2.yaml"
+    # out_path = "F:/yang.xie/works/tobacco/exps0411/ng70"
+    # label_files = []
+    # bg_files, _a, _b = load_dataset(yaml_path)
+    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = label_files, visual_big=False, num_workers=8)
     # generate_project(out_path, epoch = 10, batch_size = 8)
 
     # 生成train_ok_bg测试工程
@@ -1110,11 +1227,50 @@ if __name__ == "__main__":
     # generate_project(out_path, epoch = 15, batch_size = 8)
     # append_to_file(log_file, '生成基线数据集： \n' + out_path)
 
-    label_path = r"F:\yang.xie\works\tobacco\data\SD\20250325\20\label"
-    gen_simple("yaml/exps0221-exp47.yaml", "exp47", "对照exp40，生成密度20", 5, 10, label_path, 4)
+    # *********************************************************
+    # *********************************************************
 
-    label_path = r"F:\yang.xie\works\tobacco\data\SD\20250325\80\label"
-    gen_simple("yaml/exps0221-exp48.yaml", "exp48", "对照exp40，生成密度80", 5, 10, label_path, 4)
+    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
+    # gen_simple("yaml/exps0221-exp49.yaml", "exp49", "33重复", 5, 10, label_path)
 
-    eval_simple("exp47", "v1")
-    eval_simple("exp48", "v1")
+    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
+    # gen_simple("yaml/exps0221-exp50.yaml", "exp50", "对照40", 5, 10, label_path, 4)
+
+    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
+    # gen_simple("yaml/exps0221-exp50.yaml", "exp51", "对照40", 5, 10, label_path, 4)
+
+    # gen_simple("yaml/exps0221-exp53.yaml", "exp53", "53", 5, 10)
+    # gen_simple("yaml/exps0221-exp54.yaml", "exp54", "54", 5, 10)
+
+    # gen_simple("yaml/exps0221-exp54.yaml", "exp55", "55 copy 10", 10, 10)
+    # eval_simple("exp55", "v1")
+
+    # eval_simple("gt74_exp33", "v1", test_path = "F:/yang.xie/works/tobacco/exps0221/exp0_gt74")
+    # eval_simple("exp37", "v2")
+    # eval_simple("exp38", "v2")
+    # eval_simple("exp39", "v2")
+    # eval_simple("exp43", "v2")
+
+    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250320\20\label"
+    # gen_simple("yaml/exps0221-exp56.yaml", "exp58", "对照43", 5, 10, label_path)
+
+    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
+    gen_simple("yaml/exps0411-exp1.yaml", "exp1", "玉溪杂质库，背景", 3, 10)
+    # eval_simple("exps0411_exp1", "v1")
+
+    # gen_simple("yaml/test.yaml", "small_test", "玉溪杂质库，背景", 1, 10)
+
+    # eval_simple("exps0221_exp37", "v3")
+
+    # eval_simple("zuiyou", "v1")
+
+    # eval_simple("exp58", "v1")
+    # eval_simple("exp58", "v2")
+    # eval_simple("exp37", "v1", test_path = "G:/yang.xie/works/tobacco/exps0507/bg480-gen")
+    eval_simple("exp33", "v3", test_path = "G:/yang.xie/works/tobacco/exps0507/bg480-gen")
+
+    # eval_simple("exp33", "v2", test_path = "F:/yang.xie/works/tobacco/exps0411/bg1600")
+    # eval_simple("exp40", "v2", test_path = "F:/yang.xie/works/tobacco/exps0411/bg1600")
+    # eval_simple("exp15", "v1", test_path = "F:/yang.xie/works/tobacco/exps0411/bg90")
+    # eval_simple("exp15", "v1", test_path = "F:/yang.xie/works/tobacco/exps0411/bg140")
+    # eval_simple("exp15", "v1", test_path = "F:/yang.xie/works/tobacco/exps0411/ng70")

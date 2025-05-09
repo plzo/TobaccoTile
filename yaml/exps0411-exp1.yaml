@@ -1,0 +1,12 @@
+bg_dataset:
+- "D:/yang.xie/works/tobacco/宝山数据/背景-训练集": [".*"]
+- "F:/yang.xie/works/tobacco/data/杨工数据/离线测试/玉溪模型测试/烟叶1": [".*"]
+- "F:/yang.xie/works/tobacco/data/杨工数据/离线测试/玉溪模型测试/烟叶2": [".*"]
+
+ok_dataset:
+- "F:/yang.xie/works/tobacco/data/gt66_crop/OK": [".*"]
+
+obj_dataset:
+- "F:/yang.xie/works/tobacco/data/杂质库-木头/source": [".*"]
+- "F:/yang.xie/works/tobacco/data/杂质库-无木头/source": [".*"]
+- "F:/yang.xie/works/tobacco/data/杂质库-玉溪/source": [".*"]

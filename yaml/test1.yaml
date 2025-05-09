@@ -1,10 +1,2 @@
 bg_dataset:
-- "D:/yang.xie/works/tobacco/宝山数据/背景-训练集": [".*"]
-
-ok_dataset:
-- "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v7/image": [".*"]
-
-obj_dataset:
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-无木头-v2/source": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-木头-v2/source": [".*"]
-- "D:/yang.xie/works/tobacco/宝山数据/杂质库-gt66": [".*"]
+- "F:/yang.xie/works/tobacco/data/杨工数据/离线测试/玉溪模型测试/20250216过检图": [".*"]

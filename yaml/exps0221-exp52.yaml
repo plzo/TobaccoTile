@@ -1,0 +1,15 @@
+bg_dataset:
+- "D:/yang.xie/works/tobacco/宝山数据/背景-训练集": [".*"]
+
+obj_dataset:
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/白线/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/标签纸/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/草/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/虫卷/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/地膜/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/鸡毛/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/麻绳/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/木头/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/泡沫/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/塑料绳/alpha_image": [".*"]
+- "F:/yang.xie/works/tobacco/data/SD/20250325/第一批/纸板/alpha_image": [".*"]
