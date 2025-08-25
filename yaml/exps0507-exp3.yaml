@@ -1,0 +1,20 @@
+
+bg_dataset:
+- "H:/yang.xie/works/tobacco/exps0507/bg12000/Segment_0/source": [".*"]
+- "H:/yang.xie/works/tobacco/exps0507/bg480-1080": [".*"]
+
+obj_dataset:
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/白线": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/标签纸": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/草": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/虫卷": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/地膜": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/鸡毛": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/麻绳": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/木头": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/牛皮纸": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/泡沫": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/塑料薄片": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/塑料绳": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/烟头": [".*"]
+- "H:/yang.xie/works/tobacco/data/样本推荐-类别平衡200/纸板": [".*"]

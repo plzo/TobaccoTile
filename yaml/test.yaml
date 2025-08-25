@@ -4,11 +4,11 @@
 # - "F:/yang.xie/works/tobacco/data/杨工数据/离线测试/玉溪模型测试/烟叶2": [".*"]
 
 bg_dataset:
-- "G:/yang.xie/works/tobacco/exps0507/bg480/Segment_0/source": [".*"]
+- "G:/yang.xie/works/tobacco/exps0507/small/bgs": [".*"]
 
-# obj_dataset:
+obj_dataset:
 # - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/白线": [".*"]
-# - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/标签纸": [".*"]
+- "G:/yang.xie/works/tobacco/data/导出": [".*"]
 # - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/草": [".*"]
 # - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/虫卷": [".*"]
 # - "D:/yang.xie/works/tobacco/宝山数据/杂质库-训练集/地膜": [".*"]
