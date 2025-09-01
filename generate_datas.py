@@ -1498,41 +1498,48 @@ def split_and_save_images(dir, limit_w, limit_h, out_dir):
 
 def txt_to_dict(file_path):
     """
-    读取txt文件并将每行"键:值"格式的数据转换为字典
+    读取txt文件并将每行"键:值"格式的数据转换为字典，支持变量替换
     
     Args:
         file_path (str): txt文件路径
         
     Returns:
-        dict: 包含所有键值对的字典
+        dict: 包含所有键值对的字典（已进行变量替换）
     """
     result_dict = {}
+    variables = {}  # 存储变量定义
     
     try:
         with open(file_path, 'r', encoding='utf-8') as file:
-            for line_num, line in enumerate(file, 1):
-                # 去除行首尾的空白字符
-                line = line.strip()
-                
-                # 跳过空行和注释行（以#开头的行）
-                if not line or line.startswith('#'):
-                    continue
-                
-                # 分割键值对
-                if ':' in line:
-                    key, value = line.split(':', 1)  # 只分割第一个冒号
-                    key = key.strip()
-                    value = value.strip()
-                    
-                    # 将数字字符串转换为数字类型
-                    if value.isdigit():
-                        value = int(value)
-                    elif value.replace('.', '', 1).isdigit() and value.count('.') < 2:
-                        value = float(value)
-                    
-                    result_dict[key] = value
-                else:
-                    print(f"警告: 第{line_num}行格式不正确: {line}")
+            lines = file.readlines()
+        
+        # 第一遍：收集所有键值对，不进行变量替换
+        raw_dict = {}
+        for line_num, line in enumerate(lines, 1):
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            
+            if ':' in line:
+                key, value = line.split(':', 1)
+                key = key.strip()
+                value = value.strip()
+                raw_dict[key] = value
+        
+        # 第二遍：进行变量替换
+        for key, value in raw_dict.items():
+            # 替换变量（支持 ${variable} 格式）
+            if '${' in value:
+                # 使用正则表达式查找所有变量
+                variables_in_value = re.findall(r'\$\{([^}]+)\}', value)
+                for var_name in variables_in_value:
+                    if var_name in raw_dict:
+                        # 替换变量
+                        value = value.replace(f'${{{var_name}}}', raw_dict[var_name])
+            
+            # 数据类型转换
+            converted_value = convert_string_to_type(value)
+            result_dict[key] = converted_value
     
     except FileNotFoundError:
         print(f"错误: 文件 {file_path} 未找到")
@@ -1543,6 +1550,32 @@ def txt_to_dict(file_path):
     
     return result_dict
 
+def convert_string_to_type(value):
+    """将字符串转换为适当的数据类型"""
+    if not value:
+        return value
+    
+    # 布尔值处理
+    if value.lower() in ('true', 'yes', 'on'):
+        return True
+    elif value.lower() in ('false', 'no', 'off'):
+        return False
+    
+    # 数字处理
+    if value.isdigit():
+        return int(value)
+    
+    # 浮点数处理
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    
+    # 路径处理（将/转换为\，适用于Windows）
+    if '/' in value and os.name == 'nt':  # Windows系统
+        value = value.replace('/', '\\')
+    
+    return value
 
 if __name__ == "__main__":
     config = "configs/test.txt"
