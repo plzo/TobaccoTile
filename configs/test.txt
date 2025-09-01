@@ -1,0 +1,42 @@
+# 背景图路径
+bg_path:H:\yang.xie\works\tobacco\test_python\bg_files\source
+bg_label_path:H:\yang.xie\works\tobacco\test_python\bg_files\label
+# 杂质子图
+bg_obj_path:H:\yang.xie\works\tobacco\test_python\杂质子图\source
+bg_obj_label_path:H:\yang.xie\works\tobacco\test_python\杂质子图\label
+bg_obj_rate:0.5
+# 杂质库路径
+obj_path:H:\yang.xie\works\tobacco\test_python\杂质库
+obj_rate:0.5
+# 易过检烟草
+ok_path:H:\yang.xie\works\tobacco\test_python\ok_files
+ok_rate:0.1
+# 裁剪设置
+crop_height:60
+overlap:30
+repeat_time:1
+edge_rate:0.2
+# 可视化
+visual_big:true
+# 多线程裁剪
+num_workers:4
+# 裁剪输出目录，也是工程目录
+out_path:H:\yang.xie\works\tobacco\test_python\exp1
+
+# 训练参数
+data_path:H:\yang.xie\works\tobacco\test_python\exp1
+epoch:10
+batch_size:8
+gpu_num:2
+model_version:108
+image_height:60
+
+# 评价可视化参数
+info_path:H:\yang.xie\works\tobacco\test_python\exp1\info.json
+gt_dir:H:\yang.xie\works\tobacco\test_python\exp1\label
+pre_dir:H:\yang.xie\works\tobacco\test_python\exp1\label
+eval_overlap:30
+visual_path:H:\yang.xie\works\tobacco\test_python\exp1\visual\V1
+visual_local:true
+visual_all:true
+

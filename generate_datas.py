@@ -7,14 +7,235 @@ import json
 import time
 import random
 import shutil
-import numpy as np
 import copy
+import label_pb2
+import numpy as np
 from shutil import copyfile
 from shapely.geometry import Polygon, MultiPolygon, box
 from multiprocessing import Pool, Manager
-import label_pb2
 from google.protobuf.any_pb2 import Any
 from google.protobuf.wrappers_pb2 import StringValue
+from datetime import datetime
+
+def write_eval_log_with_time(config_dict, correct_detect_count, over_detect_count, miss_detect_count):
+    """
+    将配置信息、统计结果和测试时间写入日志文件，自动保存到visual_path路径下
+    
+    Args:
+        config_dict (dict): 配置字典
+        correct_detect_count (int): 正确检出数量
+        over_detect_count (int): 过检数量
+        miss_detect_count (int): 漏检数量
+        
+    Returns:
+        bool: 是否成功写入日志
+    """
+    # 检查必要的配置项
+    if 'visual_path' not in config_dict:
+        print("错误: config_dict中缺少'visual_path'键")
+        return False
+    
+    # 创建日志文件名（带时间戳）
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_filename = f"eval_log_{timestamp}.txt"
+    log_file_path = os.path.join(config_dict['visual_path'], log_filename)
+    
+    # 确保输出目录存在
+    os.makedirs(config_dict['visual_path'], exist_ok=True)
+    
+    try:
+        with open(log_file_path, 'w', encoding='utf-8') as log:
+            # 写入文件头和时间信息
+            log.write("=" * 60 + "\n")
+            log.write("模型评估日志\n")
+            log.write("=" * 60 + "\n\n")
+            
+            # 写入测试时间信息
+            start_time = time.time()
+            current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            log.write(f"测试开始时间: {current_time}\n")
+            
+            # 写入配置信息
+            log.write("\n【配置参数】\n")
+            log.write("-" * 40 + "\n")
+            config_keys = ['info_path', 'gt_dir', 'pre_dir', 'eval_overlap', 'visual_path', 'visual_local', 'visual_all']
+            for key in config_keys:
+                if key in config_dict:
+                    log.write(f"{key}: {config_dict[key]}\n")
+                else:
+                    log.write(f"{key}: 未设置\n")
+            
+            # 写入统计结果
+            log.write("\n【检测结果统计】\n")
+            log.write("-" * 40 + "\n")
+            log.write(f"正确检出: {correct_detect_count}\n")
+            log.write(f"过检: {over_detect_count}\n")
+            log.write(f"漏检: {miss_detect_count}\n")
+            
+            # 计算性能指标
+            total_detections = correct_detect_count + over_detect_count
+            total_ground_truth = correct_detect_count + miss_detect_count
+            
+            if total_detections > 0:
+                precision = correct_detect_count / total_detections
+                log.write(f"精确率: {precision:.4f} ({correct_detect_count}/{total_detections})\n")
+            
+            if total_ground_truth > 0:
+                recall = correct_detect_count / total_ground_truth
+                log.write(f"召回率: {recall:.4f} ({correct_detect_count}/{total_ground_truth})\n")
+            
+            if total_detections > 0 and total_ground_truth > 0:
+                f1_score = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0
+                log.write(f"F1分数: {f1_score:.4f}\n")
+            
+            # 记录测试耗时
+            end_time = time.time()
+            elapsed_time = end_time - start_time
+            log.write(f"\n测试耗时: {elapsed_time:.2f} 秒\n")
+            log.write(f"日志生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+            
+            log.write("=" * 60 + "\n")
+        
+        print(f"✅ 评估日志已保存: {log_file_path}")
+        return True
+        
+    except Exception as e:
+        print(f"❌ 写入日志文件时发生错误: {e}")
+        return False
+
+def get_files_with_filters(path, recursive=True, extensions=None, exclude_dirs=None):
+    """
+    获取文件路径，支持扩展名过滤和排除目录
+    
+    Args:
+        path (str): 目录路径
+        recursive (bool): 是否递归搜索子目录
+        extensions (list): 文件扩展名列表，如 ['.txt', '.py']
+        exclude_dirs (list): 要排除的目录名列表
+        
+    Returns:
+        list: 过滤后的文件路径列表
+    """
+    files_list = []
+    
+    def _search_directory(current_path):
+        try:
+            items = os.listdir(current_path)
+            
+            for item in items:
+                item_path = os.path.join(current_path, item)
+                
+                if os.path.isfile(item_path):
+                    # 检查文件扩展名过滤
+                    if extensions:
+                        file_ext = os.path.splitext(item)[1].lower()
+                        if file_ext not in extensions:
+                            continue
+                    
+                    absolute_path = os.path.abspath(item_path)
+                    files_list.append(absolute_path)
+                    
+                elif os.path.isdir(item_path) and recursive:
+                    # 检查是否在排除目录列表中
+                    if exclude_dirs and item in exclude_dirs:
+                        continue
+                    # 递归搜索子目录
+                    _search_directory(item_path)
+                    
+        except PermissionError:
+            print(f"权限错误: 无法访问目录 '{current_path}'")
+        except Exception as e:
+            print(f"访问 '{current_path}' 时出错: {e}")
+    
+    try:
+        # 参数验证
+        if not os.path.exists(path):
+            print(f"错误: 路径 '{path}' 不存在")
+            return []
+        
+        if not os.path.isdir(path):
+            print(f"错误: '{path}' 不是目录")
+            return []
+        
+        # 开始搜索
+        _search_directory(path)
+        
+    except Exception as e:
+        print(f"错误: {e}")
+    
+    return files_list
+
+def save_config_log(config_dict):
+    """
+    保存配置信息到日志文件，日志文件位于config_dict['out_path']目录下
+    
+    Args:
+        config_dict (dict): 配置字典
+        
+    Returns:
+        bool: 是否成功保存日志
+    """
+    # 检查必要的配置项
+    if 'out_path' not in config_dict:
+        print("Error: config_dict missing 'out_path' key")
+        return False
+    
+    # 创建日志文件名（带时间戳）
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_filename = f"config_log.txt"
+    log_file_path = os.path.join(config_dict['out_path'], log_filename)
+    
+    # 确保输出目录存在
+    os.makedirs(config_dict['out_path'], exist_ok=True)
+    
+    try:
+        with open(log_file_path, 'w', encoding='utf-8') as log:
+            # 写入文件头和时间信息
+            log.write("=" * 80 + "\n")
+            log.write("Data Processing Configuration Log\n")
+            log.write("=" * 80 + "\n\n")
+            log.write(f"Generated at: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+            
+            # 写入路径配置信息
+            log.write("[Path Configuration]\n")
+            log.write("-" * 50 + "\n")
+            path_keys = ['bg_path', 'bg_label_path', 'obj_path', 'ok_path', 
+                        'bg_obj_path', 'bg_obj_label_path', 'out_path']
+            
+            for key in path_keys:
+                if key in config_dict:
+                    log.write(f"{key}: {config_dict[key]}\n")
+            
+            # 写入所有参数配置信息
+            log.write("\n[Parameter Configuration]\n")
+            log.write("-" * 50 + "\n")
+            
+            # 所有可能的参数键
+            param_keys = [
+                'obj_rate', 'ok_rate', 'bg_obj_rate', 'bg_rate',
+                'crop_height', 'overlap', 'edge_rate', 'num_workers',
+                'visual_big'
+            ]
+            
+            # 只写入实际存在于config_dict中的参数
+            for key in param_keys:
+                if key in config_dict:
+                    log.write(f"{key}: {config_dict[key]}\n")
+            
+            # 写入配置摘要
+            log.write("\n[Configuration Summary]\n")
+            log.write("-" * 50 + "\n")
+            log.write(f"Total configured parameters: {len([k for k in param_keys if k in config_dict])}\n")
+            log.write(f"Log version: {timestamp}\n")
+            
+            log.write("=" * 80 + "\n")
+        
+        print(f"✅ Configuration log saved: {log_file_path}")
+        return True
+        
+    except Exception as e:
+        print(f"❌ Error writing log file: {e}")
+        return False
 
 
 # 1. 加载数据
@@ -275,7 +496,7 @@ def merge_polygons(polygons, distance=3):
 
 def process_background(args):
     """单个背景图的裁剪和杂质粘贴处理函数"""
-    bg_file, label_file, obj_images, ok_images, bg_obj_images, bg_obj_labels, crop_height, overlap, source_dir, label_dir, start_idx, visual_big, big_source_dir, big_label_dir, ok_rate = args
+    bg_file, label_file, obj_images, ok_images, bg_obj_images, bg_obj_labels, crop_height, overlap, source_dir, label_dir, start_idx, visual_big, big_source_dir, big_label_dir, ok_rate, obj_rate, bg_obj_rate, edge_rate = args
 
     bg_image = cv_imread(bg_file)
     if bg_image is None:
@@ -290,10 +511,7 @@ def process_background(args):
 
     paste_num = bg_h // 100  # 杂质粘贴数量
     pad_rate = 0.0  # 另一种方式，把杂质粘贴在边缘，效果不佳
-    edge_rate = 0.2  # 把杂质粘贴到边缘的概率
-    bg_obj_paste_rate = 0.5  # 包含边缘的杂质粘贴比例
-
-    ok_paste_num = int(paste_num / ok_rate)  # 易过检烟草粘贴数量，默认等于杂质粘贴数量
+    # edge_rate = 0.2  # 把杂质粘贴到边缘的概率
 
     if label_file:
         points_list = from_label(label_file)
@@ -309,10 +527,10 @@ def process_background(args):
             polygons.append({"mask": mask, "obj_file": "label", "contours": contours})
 
     # 如果本来背景上就有杂质，则粘贴的杂质减少，保证杂质密度均匀
+    ok_paste_num = int(paste_num * ok_rate)  # 易过检烟草粘贴数量，默认等于杂质粘贴数量
     paste_num = max(0, paste_num - len(polygons))
-    bg_obj_paste_num = int(paste_num * bg_obj_paste_rate)
-    obj_paste_num = paste_num - bg_obj_paste_num
-    # paste_num = int(max(0, paste_num - 0.5 * len(polygons)))  # 模拟exp10错误标签
+    bg_obj_paste_num = int(paste_num * bg_obj_rate)
+    obj_paste_num = int(paste_num * obj_rate)
 
     # 根据需求过滤某些杂质
     if False:
@@ -572,7 +790,75 @@ def get_max_index(directory):
     indices = [int(os.path.splitext(f)[0]) for f in existing_files if f.split(".")[0].isdigit()]
     return max(indices, default=0)
 
-def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], ok_files=[], label_files = [], bg_obj_files = [], bg_obj_labels = [], ok_rate = 1.0, visual_big=False, num_workers=2):
+
+def check_and_get_file_pairs(source_dir, label_dir):
+    
+    if not (os.path.exists(source_dir) and os.path.exists(label_dir)):
+        print("Error: 'source' or 'label' folder is missing in the source directory")
+        return None
+    
+    # 获取文件名（不带后缀）的集合
+    def get_basename_no_ext(file_list):
+        return {os.path.splitext(f)[0] for f in file_list}
+    
+    source_files = [f for f in os.listdir(source_dir) if os.path.isfile(os.path.join(source_dir, f))]
+    label_files = [f for f in os.listdir(label_dir) if os.path.isfile(os.path.join(label_dir, f))]
+    
+    source_names = get_basename_no_ext(source_files)
+    label_names = get_basename_no_ext(label_files)
+    
+    # 检查文件数量是否相同
+    if len(source_names) != len(label_names):
+        print("Error: Number of files in 'source' and 'label' folders don't match")
+        return None
+    
+    # 检查文件名是否一一对应（不比较后缀）
+    if source_names != label_names:
+        print("Error: File names (without extension) in 'source' and 'label' folders don't match")
+        return None
+    
+    # 构建文件名到完整路径的映射（以便正确配对）
+    source_map = {os.path.splitext(f)[0]: os.path.join(source_dir, f) for f in source_files}
+    label_map = {os.path.splitext(f)[0]: os.path.join(label_dir, f) for f in label_files}
+    
+    # 按排序后的文件名生成对应的路径列表
+    sorted_names = sorted(source_names)
+    source_list = [source_map[name] for name in sorted_names]
+    label_list = [label_map[name] for name in sorted_names]
+    
+    return source_list, label_list
+
+
+def crop_data(config):
+    config_dict = txt_to_dict(config)
+    save_config_log(config_dict)
+    copy_time = config_dict['repeat_time']
+    for i in range(copy_time):
+        crop_data_one_time(config_dict)
+        print("copy times: ", i)
+
+def crop_data_one_time(config_dict):
+    bg_files = get_files_with_filters(config_dict['bg_path'])
+    label_files = get_files_with_filters(config_dict['bg_label_path'])
+
+    obj_files = get_files_with_filters(config_dict['obj_path'], True)
+    obj_rate = config_dict['obj_rate']
+
+    ok_files = get_files_with_filters(config_dict['ok_path'])
+    ok_rate = config_dict['ok_rate']
+
+    bg_obj_files, bg_obj_labels = check_and_get_file_pairs(config_dict['bg_obj_path'], config_dict['bg_obj_label_path'])
+    bg_obj_rate = config_dict['bg_obj_rate']
+
+    crop_height = config_dict['crop_height']
+    overlap = config_dict['overlap']
+    edge_rate = config_dict['edge_rate']
+
+    visual_big = config_dict['visual_big'] == 'true'
+    num_workers = config_dict['num_workers']
+
+    out_path = config_dict['out_path']
+
     print(f"Start crop data...")
     """
     背景裁剪和杂质粘贴函数，支持多进程加速。
@@ -643,7 +929,7 @@ def crop_data(bg_files, crop_height, overlap, out_path, obj_files=[], ok_files=[
     args_list = [
         (
             bg_files[i], label_files[i], obj_images, ok_images, bg_obj_images, bg_obj_labels, crop_height, overlap, source_dir, label_dir,
-            base_idx + list_indices_per_process[i], visual_big, big_source_dir, big_label_dir, ok_rate
+            base_idx + list_indices_per_process[i], visual_big, big_source_dir, big_label_dir, ok_rate, obj_rate, bg_obj_rate, edge_rate
         )
         for i in range(num_files)
     ]
@@ -728,7 +1014,15 @@ def copy_images_with_index(src_dir, dst_dir, n):
     print(f"Success copy data from path: {src_dir}")
 
 
-def generate_project(data_path, epoch, batch_size = 8, gpu_num = 2, image_height = 60, model_version = 108):
+def generate_project(config):
+    config_dict = txt_to_dict(config)
+    data_path = config_dict['data_path']
+    epoch = config_dict['epoch']
+    batch_size = config_dict['batch_size']
+    gpu_num = config_dict['gpu_num']
+    image_height = config_dict['image_height']
+    model_version = config_dict['model_version']
+
     make_dirs(data_path + '/label')
     make_dirs(data_path + '/source')
     make_dirs(data_path + '/model/V1')
@@ -846,7 +1140,17 @@ def get_unique_filename(path):
             return new_path
         counter += 1
 
-def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap=30, visual_local=False, visual_all=False):
+def evaluation(config):
+    config_dict = txt_to_dict(config)
+    info = config_dict['info_path']
+    gt_dir = config_dict['gt_dir']
+    pre_dir = config_dict['pre_dir']
+    overlap = config_dict['eval_overlap']
+    out_dir = config_dict['visual_path']
+    visual_local = config_dict['visual_local']
+    visual_all = config_dict['visual_all']
+    check_exist(gt_dir, pre_dir)
+
     # 加载 JSON 信息
     with open(info, 'r', encoding='utf-8') as f:
         data = json.load(f)
@@ -877,132 +1181,124 @@ def evaluation(info, gt_dir, pre_dir, out_dir, log_info, log_file, overlap=30, v
         cropped_image = image[miny:maxy, minx:maxx]
         cv2.imwrite(save_path, cropped_image)
 
-    with open(log_file, 'a', encoding='utf-8') as log:
-        log.write(f"\n备注信息: {log_info}\n")
-        log.write(f"label路径: {gt_dir}\n")
-        log.write(f"predict路径: {pre_dir}\n")
-        log.write(f"可视化结果路径: {out_dir}\n")
+    for original_image, sub_images in data.items():
+        print(f"Sample num leave: {sample_num}")
+        sample_num -= 1
+        # 拼接原始图像
+        sub_images_sorted = sorted(sub_images.items(), key=lambda x: x[1]['start_row'])
+        if visual_local or visual_all:
+            sub_image_shape = cv2.imread(sub_images_sorted[0][1]['sub_image']).shape
+            restored_height = (sub_image_shape[0] - overlap) * len(sub_images_sorted) + overlap
+            original_image_restored = np.zeros((restored_height, sub_image_shape[1], 3), dtype=np.uint8)
 
-        for original_image, sub_images in data.items():
-            print(f"Sample num leave: {sample_num}")
-            sample_num -= 1
-            # 拼接原始图像
-            sub_images_sorted = sorted(sub_images.items(), key=lambda x: x[1]['start_row'])
+        gt_results, pre_results = [], []
+
+        for sub_image_name, details in sub_images_sorted:
+            start_row = details['start_row']
             if visual_local or visual_all:
-                sub_image_shape = cv2.imread(sub_images_sorted[0][1]['sub_image']).shape
-                restored_height = (sub_image_shape[0] - overlap) * len(sub_images_sorted) + overlap
-                original_image_restored = np.zeros((restored_height, sub_image_shape[1], 3), dtype=np.uint8)
+                sub_image = cv2.imread(details['sub_image'])
+                original_image_restored[start_row:start_row + sub_image.shape[0], :, :] = sub_image
 
-            gt_results, pre_results = [], []
+            # 读取 GT 和预测文件
+            for folder, result_list in [(gt_dir, gt_results), (pre_dir, pre_results)]:
+                label_file = os.path.join(folder, f"{os.path.splitext(sub_image_name)[0]}.aqlabel")
+                if os.path.exists(label_file):
+                    points = from_label(label_file)
+                    result_list.extend(
+                        [Polygon([(x, y + start_row) for x, y in pts]) for pts in points]
+                    )
 
-            for sub_image_name, details in sub_images_sorted:
-                start_row = details['start_row']
-                if visual_local or visual_all:
-                    sub_image = cv2.imread(details['sub_image'])
-                    original_image_restored[start_row:start_row + sub_image.shape[0], :, :] = sub_image
+        # 合并相邻结果
+        gt_results_combined = combine_points([list(poly.exterior.coords) for poly in gt_results])
+        pre_results_combined = combine_points([list(poly.exterior.coords) for poly in pre_results])
 
-                # 读取 GT 和预测文件
-                for folder, result_list in [(gt_dir, gt_results), (pre_dir, pre_results)]:
-                    label_file = os.path.join(folder, f"{os.path.splitext(sub_image_name)[0]}.aqlabel")
-                    if os.path.exists(label_file):
-                        points = from_label(label_file)
-                        result_list.extend(
-                            [Polygon([(x, y + start_row) for x, y in pts]) for pts in points]
-                        )
-
-            # 合并相邻结果
-            gt_results_combined = combine_points([list(poly.exterior.coords) for poly in gt_results])
-            pre_results_combined = combine_points([list(poly.exterior.coords) for poly in pre_results])
-
-            # 绘制多边形
-            def draw_polygons(polygons, color):
-                for poly in polygons:
-                    if isinstance(poly, MultiPolygon):
-                        for geom in poly.geoms:
-                            coords = np.array(list(geom.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
-                            cv2.polylines(original_image_restored, [coords], True, color, 2)
-                    elif isinstance(poly, Polygon):
-                        coords = np.array(list(poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
+        # 绘制多边形
+        def draw_polygons(polygons, color):
+            for poly in polygons:
+                if isinstance(poly, MultiPolygon):
+                    for geom in poly.geoms:
+                        coords = np.array(list(geom.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
                         cv2.polylines(original_image_restored, [coords], True, color, 2)
+                elif isinstance(poly, Polygon):
+                    coords = np.array(list(poly.exterior.coords), dtype=np.int32).reshape(-1, 1, 2)
+                    cv2.polylines(original_image_restored, [coords], True, color, 2)
 
-            if visual_local or visual_all:
-                draw_polygons(gt_results_combined, (0, 255, 0))  # 绿色绘制 GT
-                draw_polygons(pre_results_combined, (255, 0, 0))  # 红色绘制预测
+        if visual_local or visual_all:
+            draw_polygons(gt_results_combined, (0, 255, 0))  # 绿色绘制 GT
+            draw_polygons(pre_results_combined, (255, 0, 0))  # 红色绘制预测
 
-            # 比较 GT 和预测结果
-            for gt_poly in gt_results_combined:
-                found = False
-                for pre_poly in pre_results_combined:
-                    if gt_poly.intersects(pre_poly):
-                        found = True
-                        correct_detect_count += 1
-                        if visual_local:
-                            # 裁剪局部图像
-                            minx, miny, maxx, maxy = gt_poly.union(pre_poly).bounds
-                            minx = max(int(minx) - 20, 0)
-                            miny = max(int(miny) - 20, 0)
-                            maxx = min(int(maxx) + 20, original_image_restored.shape[1])
-                            maxy = min(int(maxy) + 20, original_image_restored.shape[0])
-                            cropped_image = original_image_restored[miny:maxy, minx:maxx]
-                            correct_image_path = os.path.join(out_dir, "correct_detect",
-                                                              f"{os.path.splitext(os.path.basename(original_image))[0]}_{correct_detect_count}.png")
-                            cv2.imwrite(correct_image_path, cropped_image)
-                        break
-                if not found:
-                    miss_detect_count += 1
-                    if visual_local:
-                        # 裁剪局部图像
-                        minx, miny, maxx, maxy = gt_poly.bounds
-                        minx = max(int(minx) - 20, 0)
-                        miny = max(int(miny) - 20, 0)
-                        maxx = min(int(maxx) + 20, original_image_restored.shape[1])
-                        maxy = min(int(maxy) + 20, original_image_restored.shape[0])
-                        cropped_image = original_image_restored[miny:maxy, minx:maxx]
-                        miss_image_path = os.path.join(out_dir, "miss_detect",
-                                                       f"{os.path.splitext(os.path.basename(original_image))[0]}_{miss_detect_count}.png")
-                        cv2.imwrite(miss_image_path, cropped_image)
-
+        # 比较 GT 和预测结果
+        for gt_poly in gt_results_combined:
+            found = False
             for pre_poly in pre_results_combined:
-                found = False
-                for gt_poly in gt_results_combined:
-                    if pre_poly.intersects(gt_poly):
-                        found = True
-                        break
-                if not found:
-                    over_detect_count += 1
+                if gt_poly.intersects(pre_poly):
+                    found = True
+                    correct_detect_count += 1
                     if visual_local:
                         # 裁剪局部图像
-                        minx, miny, maxx, maxy = pre_poly.bounds
+                        minx, miny, maxx, maxy = gt_poly.union(pre_poly).bounds
                         minx = max(int(minx) - 20, 0)
                         miny = max(int(miny) - 20, 0)
                         maxx = min(int(maxx) + 20, original_image_restored.shape[1])
                         maxy = min(int(maxy) + 20, original_image_restored.shape[0])
                         cropped_image = original_image_restored[miny:maxy, minx:maxx]
-                        over_image_path = os.path.join(out_dir, "over_detect",
-                                                       f"{os.path.splitext(os.path.basename(original_image))[0]}_{over_detect_count}.png")
-                        cv2.imwrite(over_image_path, cropped_image)
+                        correct_image_path = os.path.join(out_dir, "correct_detect",
+                                                            f"{os.path.splitext(os.path.basename(original_image))[0]}_{correct_detect_count}.png")
+                        cv2.imwrite(correct_image_path, cropped_image)
+                    break
+            if not found:
+                miss_detect_count += 1
+                if visual_local:
+                    # 裁剪局部图像
+                    minx, miny, maxx, maxy = gt_poly.bounds
+                    minx = max(int(minx) - 20, 0)
+                    miny = max(int(miny) - 20, 0)
+                    maxx = min(int(maxx) + 20, original_image_restored.shape[1])
+                    maxy = min(int(maxy) + 20, original_image_restored.shape[0])
+                    cropped_image = original_image_restored[miny:maxy, minx:maxx]
+                    miss_image_path = os.path.join(out_dir, "miss_detect",
+                                                    f"{os.path.splitext(os.path.basename(original_image))[0]}_{miss_detect_count}.png")
+                    cv2.imwrite(miss_image_path, cropped_image)
 
-            # 保存可视化结果
-            if visual_all:
-                # 保存image
-                all_image_path = get_unique_filename(os.path.join(out_dir, "big/source", os.path.basename(original_image)))
-                cv2.imwrite(all_image_path, original_image_restored)
-                # 保存结果label
-                all_label_path1 = get_unique_filename(os.path.join(out_dir, "big/test_result1", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel"))
-                all_label_path2 = get_unique_filename(os.path.join(out_dir, "big/test_result2", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel"))
-                rects = [
-                    [int(poly.bounds[0]), int(poly.bounds[1]), int(poly.bounds[2] - poly.bounds[0]), int(poly.bounds[3] - poly.bounds[1])]
-                    for poly in pre_results_combined
-                ]
-                big_h, big_w = original_image_restored.shape[:2]
-                to_detection_label(all_label_path1, rects, big_w, big_h)
-                to_detection_label(all_label_path2, rects, big_w, big_h, type = "seg")
+        for pre_poly in pre_results_combined:
+            found = False
+            for gt_poly in gt_results_combined:
+                if pre_poly.intersects(gt_poly):
+                    found = True
+                    break
+            if not found:
+                over_detect_count += 1
+                if visual_local:
+                    # 裁剪局部图像
+                    minx, miny, maxx, maxy = pre_poly.bounds
+                    minx = max(int(minx) - 20, 0)
+                    miny = max(int(miny) - 20, 0)
+                    maxx = min(int(maxx) + 20, original_image_restored.shape[1])
+                    maxy = min(int(maxy) + 20, original_image_restored.shape[0])
+                    cropped_image = original_image_restored[miny:maxy, minx:maxx]
+                    over_image_path = os.path.join(out_dir, "over_detect",
+                                                    f"{os.path.splitext(os.path.basename(original_image))[0]}_{over_detect_count}.png")
+                    cv2.imwrite(over_image_path, cropped_image)
+
+        # 保存可视化结果
+        if visual_all:
+            # 保存image
+            all_image_path = get_unique_filename(os.path.join(out_dir, "big/source", os.path.basename(original_image)))
+            cv2.imwrite(all_image_path, original_image_restored)
+            # 保存结果label
+            all_label_path1 = get_unique_filename(os.path.join(out_dir, "big/test_result1", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel"))
+            all_label_path2 = get_unique_filename(os.path.join(out_dir, "big/test_result2", os.path.splitext(os.path.basename(original_image))[0] + ".aqlabel"))
+            rects = [
+                [int(poly.bounds[0]), int(poly.bounds[1]), int(poly.bounds[2] - poly.bounds[0]), int(poly.bounds[3] - poly.bounds[1])]
+                for poly in pre_results_combined
+            ]
+            big_h, big_w = original_image_restored.shape[:2]
+            to_detection_label(all_label_path1, rects, big_w, big_h)
+            to_detection_label(all_label_path2, rects, big_w, big_h, type = "seg")
 
         # 写入统计结果到日志
-        log.write(f"正确检出: {correct_detect_count}\n")
-        log.write(f"过检: {over_detect_count}\n")
-        log.write(f"漏检: {miss_detect_count}\n")
-        print(f"正确检出: {correct_detect_count}, 过检: {over_detect_count}, 漏检: {miss_detect_count}")
+    write_eval_log_with_time(config_dict, correct_detect_count, over_detect_count, miss_detect_count)
+    print(f"正确检出: {correct_detect_count}, 过检: {over_detect_count}, 漏检: {miss_detect_count}")
 
 
 def get_all_files(dir_path):
@@ -1200,262 +1496,56 @@ def split_and_save_images(dir, limit_w, limit_h, out_dir):
             out_path = os.path.join(out_dir, out_filename)
             cv2.imwrite(out_path, previous_segment)
 
-def eval_simple(exp_name, model_version = "v1", pre_dir = "", test_path = "H:/yang.xie/works/tobacco/exps0507/exp0_gt66"):
-    log_info = "测试：" + exp_name
-    gt_dir = test_path + "/label"
-    if pre_dir == "":
-        pre_dir = test_path + "/" + exp_name + "_" + model_version
-    check_exist(gt_dir, pre_dir)
-    evaluation(
-        info = test_path + "/info.json",
-        gt_dir = gt_dir,
-        pre_dir = pre_dir,
-        out_dir = test_path + "/visual/" + exp_name + "_" + model_version,
-        log_info = log_info,
-        log_file = log_file,
-        overlap=30,
-        visual_local=True,
-        visual_all=True
-    )
-
-def check_and_get_file_pairs(src_dir):
+def txt_to_dict(file_path):
     """
-    检查源目录下是否有source和label文件夹，并验证文件是否一一对应（名称相同，后缀可不同）
+    读取txt文件并将每行"键:值"格式的数据转换为字典
     
-    参数:
-        src_dir (str): 源目录路径
+    Args:
+        file_path (str): txt文件路径
         
-    返回:
-        tuple: (source_list, label_list) 包含对应文件路径的两个列表
-        如果检查不通过则返回None
+    Returns:
+        dict: 包含所有键值对的字典
     """
-    # 检查source和label文件夹是否存在
-    source_dir = os.path.join(src_dir, 'source')
-    label_dir = os.path.join(src_dir, 'label')
+    result_dict = {}
     
-    if not (os.path.exists(source_dir) and os.path.exists(label_dir)):
-        print("Error: 'source' or 'label' folder is missing in the source directory")
-        return None
+    try:
+        with open(file_path, 'r', encoding='utf-8') as file:
+            for line_num, line in enumerate(file, 1):
+                # 去除行首尾的空白字符
+                line = line.strip()
+                
+                # 跳过空行和注释行（以#开头的行）
+                if not line or line.startswith('#'):
+                    continue
+                
+                # 分割键值对
+                if ':' in line:
+                    key, value = line.split(':', 1)  # 只分割第一个冒号
+                    key = key.strip()
+                    value = value.strip()
+                    
+                    # 将数字字符串转换为数字类型
+                    if value.isdigit():
+                        value = int(value)
+                    elif value.replace('.', '', 1).isdigit() and value.count('.') < 2:
+                        value = float(value)
+                    
+                    result_dict[key] = value
+                else:
+                    print(f"警告: 第{line_num}行格式不正确: {line}")
     
-    # 获取文件名（不带后缀）的集合
-    def get_basename_no_ext(file_list):
-        return {os.path.splitext(f)[0] for f in file_list}
+    except FileNotFoundError:
+        print(f"错误: 文件 {file_path} 未找到")
+        return {}
+    except Exception as e:
+        print(f"错误: 读取文件时发生异常 - {e}")
+        return {}
     
-    source_files = [f for f in os.listdir(source_dir) if os.path.isfile(os.path.join(source_dir, f))]
-    label_files = [f for f in os.listdir(label_dir) if os.path.isfile(os.path.join(label_dir, f))]
-    
-    source_names = get_basename_no_ext(source_files)
-    label_names = get_basename_no_ext(label_files)
-    
-    # 检查文件数量是否相同
-    if len(source_names) != len(label_names):
-        print("Error: Number of files in 'source' and 'label' folders don't match")
-        return None
-    
-    # 检查文件名是否一一对应（不比较后缀）
-    if source_names != label_names:
-        print("Error: File names (without extension) in 'source' and 'label' folders don't match")
-        return None
-    
-    # 构建文件名到完整路径的映射（以便正确配对）
-    source_map = {os.path.splitext(f)[0]: os.path.join(source_dir, f) for f in source_files}
-    label_map = {os.path.splitext(f)[0]: os.path.join(label_dir, f) for f in label_files}
-    
-    # 按排序后的文件名生成对应的路径列表
-    sorted_names = sorted(source_names)
-    source_list = [source_map[name] for name in sorted_names]
-    label_list = [label_map[name] for name in sorted_names]
-    
-    return source_list, label_list
+    return result_dict
 
-def gen_simple(yaml_path, exp_name, log_info = "", copy_time = 5, epoch = 10, label_path = "", bg_obj_path = "", ok_rate = 1.0, model_version = 108, crop_height = 60, overlap = 30):
-    out_path = "H:/yang.xie/works/tobacco/exps0507/" + exp_name
-    log_file = "H:/yang.xie/works/tobacco/exps0507/log.txt"
-    if log_info == "":
-        log_info = yaml_path
-    append_to_file(log_file, log_info)
-    bg_files, obj_files, ok_files = load_dataset(yaml_path)
-    if label_path != "":
-        label_files = get_all_files(label_path)
-    else:
-        label_files = []
-
-    if bg_obj_path != "":
-        bg_obj_files, bg_obj_labels = check_and_get_file_pairs(bg_obj_path)
-    else:
-        bg_obj_files = []
-        bg_obj_labels = []
-
-    for i in range(copy_time):
-        crop_data(bg_files, crop_height = crop_height, overlap = overlap, out_path = out_path, obj_files = obj_files, ok_files = ok_files, label_files = label_files, bg_obj_files = bg_obj_files, bg_obj_labels = bg_obj_labels, ok_rate = ok_rate, visual_big=False, num_workers=8)
-        print("copy times: ", i)
-    generate_project(out_path, epoch, batch_size = 8, image_height = crop_height, model_version = model_version)
 
 if __name__ == "__main__":
-    # 示例调用
-    # input_dir = r"F:\yang.xie\works\tobacco\data\zazhiku-mutou2\source"
-    # output_dir = r"F:\yang.xie\works\tobacco\data\zazhiku-mutou2_crop"
-    # split_and_save_images(input_dir, 40, 40, output_dir)
-    # real_dir = 'D:/yang.xie/works/tobacco/宝山数据/真实杂质及标注'
-    log_file = "H:/yang.xie/works/tobacco/exps0507/log.txt"
-
-    epoch = 5
-    repeat_time = 3
-    overlap = 30
-    crop_height = 60
-    model_version = 110
-
-    # bg_obj_path = r"H:\yang.xie\works\tobacco\exps0507\杂质子图\Segment_0"
-    # gen_simple("yaml/exps0507-exp2.yaml", "exp4", "平衡杂质库，增加带背景杂质，使用所有背景。图像高度120。重复exp2.", repeat_time, epoch, bg_obj_path = bg_obj_path, model_version = model_version, crop_height = crop_height, overlap = overlap)
-
-    # eval_simple("exps0507_exp1", "v5")
-    # eval_simple("exps0507_exp1", "v4")
-
-    eval_simple("exps0507_exp3", "110-0.1-epoch10", test_path = "H:/yang.xie/works/tobacco/exps0507/01_guojian_120")
-    eval_simple("exps0507_exp3", "110-0.1-epoch10", test_path = "H:/yang.xie/works/tobacco/exps0507/02_zazhi_120")
-    eval_simple("exps0507_exp3", "110-0.1-epoch10", test_path = "H:/yang.xie/works/tobacco/exps0507/exp0_gt66_120")
-
-    # eval_simple("yuxi_shengchan", "v1", test_path = "H:/yang.xie/works/tobacco/exps0507/01_guojian")
-    # eval_simple("yuxi_shengchan", "v1", test_path = "H:/yang.xie/works/tobacco/exps0507/02_zazhi")
-
-    # bg_obj_path = r"H:\yang.xie\works\tobacco\exps0507\杂质子图\Segment_0"
-    # gen_simple("yaml/exps0507-exp2.yaml", "exp2", "平衡杂质库，增加带背景杂质，使用所有背景，增加烟头。", 3, 5, bg_obj_path = bg_obj_path)
-
-
-    # models = ["01_20241128_exp11", "02_V37", "04_zuiyou_liu"]
-    # models = ["v1"]
-    # for model in models:
-        # eval_simple("exps0507_exp2", model, test_path = "H:/yang.xie/works/tobacco/exps0507/01_guojian")
-        # eval_simple("exps0507_exp3", model, test_path = "H:/yang.xie/works/tobacco/exps0507/02_zazhi")
-        # eval_simple("exps0507_exp2", model)
-
-
-    # yaml_path = "yaml/gt66.yaml"
-    # out_path = "H:/yang.xie/works/tobacco/exps0507/exp0_gt66_120"
-    # label_files = get_all_files("D:/yang.xie/works/tobacco/exps1213/gt66/Detection_0/label")
-    # bg_files, _a, _b = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = crop_height, overlap = overlap, out_path = out_path, obj_files = [], ok_files = [], label_files = label_files, visual_big=False, num_workers=8)
-    # generate_project(out_path, epoch = epoch, batch_size = 8, image_height = crop_height, model_version = model_version)
-
-    # yaml_path = "yaml/guojian.yaml"
-    # out_path = "H:/yang.xie/works/tobacco/exps0507/01_guojian_120"
-    # bg_files, _a, _b = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = crop_height, overlap = overlap, out_path = out_path, obj_files = [], ok_files = [], label_files = [], visual_big=False, num_workers=8)
-    # generate_project(out_path, epoch = epoch, batch_size = 8, image_height = crop_height, model_version = model_version)
-
-    # yaml_path = "yaml/zazhi.yaml"
-    # out_path = "H:/yang.xie/works/tobacco/exps0507/02_zazhi_120"
-    # bg_files, _a, _b = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = crop_height, overlap = overlap, out_path = out_path, obj_files = [], ok_files = [], label_files = [], visual_big=False, num_workers=8)
-    # generate_project(out_path, epoch = epoch, batch_size = 8, image_height = crop_height, model_version = model_version)
-
-
-    # 裁剪图像
-    # 功能1：将粘贴杂质粘贴到无杂质的OK背景，然后裁剪，生成标签
-    # 功能2：如果不提供杂质数据，则直接对OK背景进行裁剪，生成标签
-    # 功能3：如果提供的背景有标签，则会保留标签中的ng，并将ng纳入裁剪密度的统计，保证杂质粘贴不与原ng重合
-    # 功能4：如果提供ok_files，即提供过检烟草数据集，则会在粘贴杂质前，将烟草先粘贴到背景
-    # 拷贝n份真实数据添加到训练集
-    # 生成aidi可训练的工程
-    # yaml_path = "yaml/test.yaml"
-    # out_path = "D:/yang.xie/works/tobacco/exps0123/example"
-    # append_to_file(log_file, 'example： \n' + out_path)
-    # bg_files, obj_files, ok_files = load_dataset(yaml_path)
-    # label_path = "D:/yang.xie/works/tobacco/宝山数据/背景-生成测试/label"
-    # label_files = get_all_files(label_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, ok_files = ok_files, label_files = label_files, visual_big=True, num_workers=2)
-    # copy_images_with_index(real_dir, out_path, n = 2)
-    # generate_project(out_path, epoch = 10, batch_size = 8)
-
-    # 生成gt66测试工程
-    # yaml_path = "yaml/gt66.yaml"
-    # out_path = "H:/yang.xie/works/tobacco/exps0507/exp0_gt66"
-    # label_files = get_all_files("D:/yang.xie/works/tobacco/exps1213/gt66/Detection_0/label")
-    # # label_files = []
-    # bg_files, _a, _b = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = label_files, visual_big=False, num_workers=8)
-    # generate_project(out_path, epoch = 10, batch_size = 8)
-
-    # yaml_path = "yaml/test1.yaml"
-    # out_path = "H:/yang.xie/works/tobacco/exps0507/过检图"
-    # label_files = []
-    # bg_files, _a, _b = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = label_files, visual_big=False, num_workers=8)
-    # generate_project(out_path, epoch = 10, batch_size = 8)
-
-    # yaml_path = "yaml/test2.yaml"
-    # out_path = "H:/yang.xie/works/tobacco/exps0507/玉溪杂质"
-    # label_files = []
-    # bg_files, _a, _b = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = label_files, visual_big=False, num_workers=8)
-    # generate_project(out_path, epoch = 10, batch_size = 8)
-
-    # 生成train_ok_bg测试工程
-    # yaml_path = "yaml/train_ok_bg.yaml"
-    # out_path = "D:/yang.xie/works/tobacco/exps0123/exp0_train_v0"
-    # bg_files, _a, _b = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = [], ok_files = [], label_files = [], visual_big=False, num_workers=2)
-    # generate_project(out_path, epoch = 10, batch_size = 8)
-
-    # 生成背景+OK杂质的新背景
-    # yaml_path = "yaml/bg_ok.yaml"
-    # out_path = r"D:\yang.xie\works\tobacco\exps1213\gt66_crop_v3"
-    # bg_files, obj_files, ok_files = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, ok_files = [], label_files = [], visual_big=True, num_workers=2)
-
-    # 生成baseline训练集
-    # label_files = []
-    # yaml_path = "yaml/baseline.yaml"
-    # bg_files, obj_files, ok_files = load_dataset(yaml_path)
-    # crop_data(bg_files, crop_height = 60, overlap = 30, out_path = out_path, obj_files = obj_files, ok_files = [], label_files = label_files, visual_big=False, num_workers=4)
-    # copy_images_with_index(real_dir, out_path, n = 3)
-    # generate_project(out_path, epoch = 15, batch_size = 8)
-    # append_to_file(log_file, '生成基线数据集： \n' + out_path)
-
-    # *********************************************************
-    # *********************************************************
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
-    # gen_simple("yaml/exps0221-exp49.yaml", "exp49", "33重复", 5, 10, label_path)
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
-    # gen_simple("yaml/exps0221-exp50.yaml", "exp50", "对照40", 5, 10, label_path, 4)
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
-    # gen_simple("yaml/exps0221-exp50.yaml", "exp51", "对照40", 5, 10, label_path, 4)
-
-    # gen_simple("yaml/exps0221-exp53.yaml", "exp53", "53", 5, 10)
-    # gen_simple("yaml/exps0221-exp54.yaml", "exp54", "54", 5, 10)
-
-    # gen_simple("yaml/exps0221-exp54.yaml", "exp55", "55 copy 10", 10, 10)
-    # eval_simple("exp55", "v1")
-
-    # eval_simple("gt74_exp33", "v1", test_path = "F:/yang.xie/works/tobacco/exps0221/exp0_gt74")
-    # eval_simple("exp37", "v2")
-    # eval_simple("exp38", "v2")
-    # eval_simple("exp39", "v2")
-    # eval_simple("exp43", "v2")
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250320\20\label"
-    # gen_simple("yaml/exps0221-exp56.yaml", "exp58", "对照43", 5, 10, label_path)
-
-    # label_path = r"F:\yang.xie\works\tobacco\data\SD\20250318\20\label"
-    # gen_simple("yaml/exps0411-exp1.yaml", "exp1", "玉溪杂质库，背景", 3, 10)
-    # eval_simple("exps0411_exp1", "v1")
-
-    # gen_simple("yaml/test.yaml", "small_test", "玉溪杂质库，背景", 1, 10)
-
-    # eval_simple("exps0221_exp37", "v3")
-
-    # eval_simple("zuiyou", "v1")
-
-    # eval_simple("exp58", "v1")
-    # eval_simple("exp58", "v2")
-    # eval_simple("exp37", "v1", test_path = "G:/yang.xie/works/tobacco/exps0507/bg480-gen")
-    # eval_simple("exp33", "v3", test_path = "G:/yang.xie/works/tobacco/exps0507/bg480-gen")
-
-    # eval_simple("exp33", "v2", test_path = "F:/yang.xie/works/tobacco/exps0411/bg1600")
-    # eval_simple("exp40", "v2", test_path = "F:/yang.xie/works/tobacco/exps0411/bg1600")
-    # eval_simple("exp15", "v1", test_path = "F:/yang.xie/works/tobacco/exps0411/bg90")
-    # eval_simple("exp15", "v1", test_path = "F:/yang.xie/works/tobacco/exps0411/bg140")
-    # eval_simple("exp15", "v1", test_path = "F:/yang.xie/works/tobacco/exps0411/ng70")
+    config = "configs/test.txt"
+    crop_data(config)
+    generate_project(config)
+    evaluation(config)
