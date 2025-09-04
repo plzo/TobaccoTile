@@ -854,7 +854,8 @@ def crop_data_one_time(config_dict):
     overlap = config_dict['overlap']
     edge_rate = config_dict['edge_rate']
 
-    visual_big = config_dict['visual_big'] == 'true'
+    visual_big = config_dict['visual_big']
+
     num_workers = config_dict['num_workers']
 
     out_path = config_dict['out_path']
@@ -1581,4 +1582,4 @@ if __name__ == "__main__":
     config = "configs/test.txt"
     crop_data(config)
     generate_project(config)
-    evaluation(config)
+    # evaluation(config)

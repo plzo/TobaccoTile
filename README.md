@@ -23,3 +23,12 @@
   - 提供全图和局部裁剪图像的可视化输出。
 
 ---
+
+## **环境配置**
+
+cd E:\miniconda3\Scripts
+conda create -n yanco python=3.12.3
+conda init cmd.exe
+重启cmd
+conda activate yancao
+conda env update -f environment.yml --prune

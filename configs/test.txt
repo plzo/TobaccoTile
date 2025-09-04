@@ -1,6 +1,6 @@
 # 根目录配置
-base_dir:H:\yang.xie\works\tobacco\test_python
-exp_dir:H:\yang.xie\works\tobacco\test_python\exp2
+base_dir:E:\works\tobacco\test_km
+exp_dir:E:\works\tobacco\test_km\exp0
 
 # 背景图路径
 bg_path:${base_dir}/bg_files/source
@@ -14,16 +14,16 @@ obj_path:${base_dir}/杂质库
 obj_rate:0.5
 # 易过检烟草
 ok_path:${base_dir}/ok_files
-ok_rate:0.1
+ok_rate:0
 # 裁剪设置
 crop_height:60
 overlap:30
-repeat_time:1
+repeat_time:3
 edge_rate:0.2
 # 可视化
-visual_big:true
+visual_big:false
 # 多线程裁剪
-num_workers:4
+num_workers:2
 # 裁剪输出目录，也是工程目录
 out_path:${exp_dir}
 
