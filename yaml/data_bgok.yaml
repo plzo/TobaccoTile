@@ -1,8 +1,0 @@
-bg_dataset:
-- "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v5/background": [".*"]
-
-ok_dataset:
-- "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v5/image": [".*"]
-
-obj_dataset:
-- "D:/yang.xie/works/tobacco/exps1213/gt66_crop_v2/image": [".*"]

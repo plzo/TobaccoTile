@@ -1,4 +1,18 @@
-# Python cache directory and files.
-__pycache__
-*.pyc
-*.png
+# Local builds, archives, release packages and agent experiments
+/local-only/
+/.agent-artifacts/
+
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Local logs and machine-specific editor settings
+*.log
+/.vscode/
+
+# Runtime/build output (build scripts use local-only/)
+/build/
+/dist/
+*.egg-info/
